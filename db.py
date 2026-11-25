@@ -41,35 +41,41 @@ def is_linked(user: dict) -> bool:
 
 
 def _merge_progress(source_user_id: str, target_user_id: str):
-    """Переносит прогресс со старого TG-профиля в целевой объединённый профиль."""
+    """Merge progress without losing spaced-repetition timestamps."""
     if source_user_id == target_user_id:
         return
 
-    src_rows = supabase.table("user_progress").select("*").eq("user_id", source_user_id).execute().data
-    tgt_rows = supabase.table("user_progress").select("*").eq("user_id", target_user_id).execute().data
+    src_rows = supabase.table("user_progress").select("*").eq("user_id", source_user_id).execute().data or []
+    tgt_rows = supabase.table("user_progress").select("*").eq("user_id", target_user_id).execute().data or []
     tgt_map = {r["word_id"]: r for r in tgt_rows}
 
-    for s in src_rows:
-        wid = s["word_id"]
-        if wid not in tgt_map:
+    for source in src_rows:
+        word_id = source["word_id"]
+        if word_id not in tgt_map:
             supabase.table("user_progress").update({
                 "user_id": target_user_id
-            }).eq("id", s["id"]).execute()
-        else:
-            t = tgt_map[wid]
-            merged_streak = max(t["correct_streak"], s["correct_streak"])
-            merged_mistakes = t["mistakes_count"] + s["mistakes_count"]
-            merged_in_pool = t["in_mistakes_pool"] or s["in_mistakes_pool"]
-            merged_next_rev = min(t["next_review"], s["next_review"])
+            }).eq("id", source["id"]).execute()
+            continue
 
-            supabase.table("user_progress").update({
-                "correct_streak": merged_streak,
-                "mistakes_count": merged_mistakes,
-                "in_mistakes_pool": merged_in_pool,
-                "next_review": merged_next_rev
-            }).eq("id", t["id"]).execute()
+        target = tgt_map[word_id]
+        merged_streak = max(target.get("correct_streak") or 0, source.get("correct_streak") or 0)
+        merged_mistakes = (target.get("mistakes_count") or 0) + (source.get("mistakes_count") or 0)
+        merged_in_pool = bool(target.get("in_mistakes_pool") or source.get("in_mistakes_pool"))
 
-            supabase.table("user_progress").delete().eq("id", s["id"]).execute()
+        next_values = [value for value in (target.get("next_review"), source.get("next_review")) if value]
+        merged_next_review = min(next_values, key=_progress_datetime) if next_values else None
+        last_values = [value for value in (target.get("last_review_at"), source.get("last_review_at")) if value]
+        merged_last_review = max(last_values, key=_progress_datetime) if last_values else None
+
+        supabase.table("user_progress").update({
+            "correct_streak": merged_streak,
+            "mistakes_count": merged_mistakes,
+            "in_mistakes_pool": merged_in_pool,
+            "next_review": merged_next_review,
+            "last_review_at": merged_last_review,
+        }).eq("id", target["id"]).execute()
+
+        supabase.table("user_progress").delete().eq("id", source["id"]).execute()
 
 
 def link_tg_by_code(tg_user_id: int, code: str) -> tuple[bool, str]:
