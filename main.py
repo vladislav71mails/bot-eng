@@ -27,6 +27,9 @@ from tts_engine import tts
 
 load_dotenv()
 
+# Dispatcher создаётся до регистрации обработчиков.
+dp = Dispatcher()
+
 SESSIONS: dict[str, dict] = {}
 AI_TUTOR_SESSIONS: dict[str, list[dict]] = {}
 
@@ -325,7 +328,6 @@ async def tg_new_catalogue_action(cb: CallbackQuery):
 # 1. TELEGRAM HANDLERS (AIOGRAM 3)
 # ==========================================
 tg_bot = TgBot(token=os.getenv("TG_BOT_TOKEN"))
-dp = Dispatcher()
 
 
 def tg_main_menu(user: dict) -> tuple[str, InlineKeyboardMarkup]:
