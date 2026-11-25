@@ -4,6 +4,8 @@ import random
 import asyncio
 import threading
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
 
 # Telegram (aiogram 3)
@@ -128,6 +130,7 @@ def tg_main_menu(user: dict) -> tuple[str, InlineKeyboardMarkup]:
             [InlineKeyboardButton(text="⚠️ Мои ошибки", callback_data="mode:mistakes")],
             [InlineKeyboardButton(text="📝 Экзамен (20 слов, макс. 2 ошибки)", callback_data="mode:exam")],
             [InlineKeyboardButton(text="🔥 Топ сложных слов", callback_data="mode:hardest")],
+            [InlineKeyboardButton(text="🔁 Повторить старые слова", callback_data="mode:review")],
         ]
     )
     return text, kb
@@ -159,6 +162,52 @@ async def tg_start(message: Message):
     user = db.get_or_create_user("tg", message.from_user.id)
     text, kb = tg_main_menu(user)
     await message.answer(text, reply_markup=kb, parse_mode="HTML")
+
+
+@dp.message(Command("review"))
+async def tg_review_command(message: Message):
+    user = db.get_or_create_user("tg", message.from_user.id)
+    key = f"tg:{message.from_user.id}"
+    session = start_training(key, user["id"], "review")
+    if not session:
+        await message.answer("Пока нет слов с историей изучения. Сначала пройдите несколько уроков.")
+        return
+    await tg_send_step(message.chat.id, message.from_user.id, key)
+
+
+@dp.message(Command("reminder"))
+async def tg_reminder_command(message: Message):
+    user = db.get_or_create_user("tg", message.from_user.id)
+    parts = (message.text or "").split()
+    if len(parts) == 1:
+        enabled = user.get("study_reminder_enabled", False)
+        when = user.get("study_reminder_time", "19:00")
+        zone = user.get("study_reminder_timezone", "Europe/Berlin")
+        await message.answer(
+            f"Ежедневные напоминания: {'включены' if enabled else 'выключены'}.
+"
+            f"Время: {when} ({zone}).
+
+"
+            "Настроить: /reminder 19:00 Europe/Berlin
+"
+            "Отключить: /reminder off"
+        )
+        return
+    if parts[1].lower() == "off":
+        db.set_study_reminder(user["id"], False)
+        await message.answer("🔕 Ежедневные напоминания отключены.")
+        return
+    if len(parts) not in (2, 3):
+        await message.answer("Формат: /reminder 19:00 Europe/Berlin или /reminder off")
+        return
+    zone = parts[2] if len(parts) == 3 else user.get("study_reminder_timezone", "Europe/Berlin")
+    try:
+        db.set_study_reminder(user["id"], True, parts[1], zone)
+    except (ValueError, Exception) as exc:
+        await message.answer(f"Не удалось сохранить настройки: {exc}")
+        return
+    await message.answer(f"🔔 Напоминания включены: ежедневно в {parts[1]} ({zone}).")
 
 
 @dp.message(Command("link"))
@@ -361,6 +410,7 @@ def vk_send_menu(chat_id: str, user: dict, prefix: str = ""):
         [{"text": "⚠️ Мои ошибки", "callbackData": "mode:mistakes", "style": "attention"}],
         [{"text": "📝 Экзамен (20 слов)", "callbackData": "mode:exam", "style": "base"}],
         [{"text": "🔥 Топ сложных слов", "callbackData": "mode:hardest", "style": "base"}],
+        [{"text": "🔁 Повторить старые слова", "callbackData": "mode:review", "style": "base"}],
         [{"text": "🔗 Код привязки к TG", "callbackData": "link:gen", "style": "base"}],
     ]
     try:
@@ -471,6 +521,21 @@ def vk_message_cb(bot: VkWorkspaceBot, chat_id: str, text: str):
             )
             return
         vk_send_menu(chat_id, user)
+        return
+
+    if clean_text.lower().startswith("напоминание"):
+        parts = clean_text.split()
+        try:
+            if len(parts) > 1 and parts[1].lower() in ("выкл", "off", "стоп"):
+                db.set_study_reminder(user["id"], False)
+                bot.send_text(chat_id=chat_id, text="🔕 Ежедневные напоминания отключены.")
+            else:
+                reminder_time = parts[1] if len(parts) > 1 else "19:00"
+                zone = parts[2] if len(parts) > 2 else user.get("study_reminder_timezone", "Europe/Berlin")
+                db.set_study_reminder(user["id"], True, reminder_time, zone)
+                bot.send_text(chat_id=chat_id, text=f"🔔 Напоминания включены: ежедневно в {reminder_time} ({zone}). Для отключения напишите «напоминание выкл».")
+        except Exception as exc:
+            bot.send_text(chat_id=chat_id, text=f"Не удалось сохранить настройки: {exc}")
         return
 
     if "|" in clean_text:
@@ -613,11 +678,54 @@ def run_vk_bot():
     vk_bot.start_polling()
 
 
+async def study_reminder_loop():
+    """Send opted-in daily reminders in each user's configured timezone."""
+    while True:
+        try:
+            for user in db.get_reminder_users():
+                try:
+                    zone = ZoneInfo(user.get("study_reminder_timezone") or "Europe/Berlin")
+                    local_now = datetime.now(zone)
+                    if local_now.strftime("%H:%M") < (user.get("study_reminder_time") or "19:00"):
+                        continue
+                    local_date = local_now.date().isoformat()
+                    if str(user.get("last_reminder_date") or "")[:10] == local_date:
+                        continue
+                    stats = db.get_user_stats(user["id"])
+                    due_text = (
+                        f"📚 Пора повторить английский!\n"
+                        f"Выучено: {stats['learned']} из {stats['total']} · в пуле ошибок: {stats['mistakes']}\n"
+                        f"Начните с кнопки «Повторить старые слова» или команды /review."
+                    )
+                    delivered = False
+                    if user.get("tg_id"):
+                        try:
+                            await tg_bot.send_message(int(user["tg_id"]), due_text)
+                            delivered = True
+                        except Exception as exc:
+                            print(f"[Reminder] Telegram delivery failed for user {user['id']}: {exc}")
+                    if user.get("vk_id"):
+                        try:
+                            vk_bot.send_text(chat_id=str(user["vk_id"]), text=due_text)
+                            delivered = True
+                        except Exception as exc:
+                            print(f"[Reminder] VK delivery failed for user {user['id']}: {exc}")
+                    if delivered:
+                        db.mark_reminder_sent(user["id"], local_date)
+                except Exception as exc:
+                    print(f"[Reminder] User {user.get('id')} failed: {exc}")
+        except Exception as exc:
+            print(f"[Reminder] Scheduler error: {exc}")
+        await asyncio.sleep(30)
+
+
 async def main():
     print("Запуск VK WorkSpace / VK Teams бота в фоновом потоке...")
     vk_thread = threading.Thread(target=run_vk_bot, daemon=True)
     vk_thread.start()
 
+    print("Запуск ежедневных напоминаний...")
+    asyncio.create_task(study_reminder_loop())
     print("Запуск Telegram бота...")
     await dp.start_polling(tg_bot)
 
