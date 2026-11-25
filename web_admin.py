@@ -1,70 +1,200 @@
-"""Supabase vocabulary admin panel."""
-import os,secrets
+"""Password-protected local vocabulary administration panel."""
+import os
+import re
+import secrets
+import unicodedata
 from functools import wraps
-from flask import Flask,jsonify,request,session,render_template
+
 from dotenv import load_dotenv
+from flask import Flask, jsonify, request, session, render_template
 from supabase import create_client
+
 load_dotenv()
-app=Flask(__name__); app.secret_key=os.getenv("WEB_SESSION_SECRET") or secrets.token_hex(32)
-app.config.update(SESSION_COOKIE_HTTPONLY=True,SESSION_COOKIE_SAMESITE="Lax")
-if os.getenv("WEB_HTTPS_ONLY","false").lower()=="true": app.config["SESSION_COOKIE_SECURE"]=True
-password=os.getenv("WEB_ADMIN_PASSWORD",""); url,key=os.getenv("SUPABASE_URL",""),os.getenv("SUPABASE_KEY","")
-db=create_client(url,key) if url and key else None
+app = Flask(__name__)
+app.secret_key = os.getenv("WEB_SESSION_SECRET") or secrets.token_hex(32)
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax")
+if os.getenv("WEB_HTTPS_ONLY", "false").lower() == "true":
+    app.config["SESSION_COOKIE_SECURE"] = True
+
+password = os.getenv("WEB_ADMIN_PASSWORD", "")
+url, key = os.getenv("SUPABASE_URL", ""), os.getenv("SUPABASE_KEY", "")
+db = create_client(url, key) if url and key else None
+FIELDS = ("phrase", "transcription", "translation", "example", "example_translation", "category")
+REQUIRED = ("phrase", "transcription", "translation", "example")
+
+
+def normalize_phrase(value):
+    value = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    return re.sub(r"\s+", " ", value).strip()
+
+
 def auth(fn):
- @wraps(fn)
- def wrap(*a,**kw):
-  if not session.get("auth"): return jsonify(error="unauthorized"),401
-  return fn(*a,**kw)
- return wrap
-def ready(): return (jsonify(error="Supabase credentials missing"),503) if db is None else None
+    @wraps(fn)
+    def wrap(*args, **kwargs):
+        if not session.get("auth"):
+            return jsonify(error="unauthorized"), 401
+        return fn(*args, **kwargs)
+    return wrap
+
+
+def ready():
+    if db is None:
+        return jsonify(error="Supabase credentials missing"), 503
+    return None
+
+
 def csrf():
- t=request.headers.get("X-CSRF-Token",""); return bool(t and session.get("csrf") and secrets.compare_digest(t,session["csrf"]))
+    token = request.headers.get("X-CSRF-Token", "")
+    return bool(token and session.get("csrf") and secrets.compare_digest(token, session["csrf"]))
+
+
+def existing_phrases():
+    rows = db.table("words").select("id,phrase").execute().data or []
+    return rows
+
+
+def validate_word(raw):
+    if not isinstance(raw, dict):
+        return None, "Запись должна быть JSON-объектом"
+    row = {field: str(raw.get(field) or "").strip() for field in FIELDS}
+    missing = [field for field in REQUIRED if not row[field]]
+    if missing:
+        return None, "Не заполнены обязательные поля: " + ", ".join(missing)
+    row["category"] = row["category"] or "general"
+    return row, None
+
+
 @app.get("/")
-def home(): return render_template("index.html")
+def home():
+    return render_template("index.html")
+
+
 @app.post("/login")
 def login():
- if not password: return jsonify(error="Set WEB_ADMIN_PASSWORD in .env"),503
- if not secrets.compare_digest(str((request.json or {}).get("password","")),password): return jsonify(error="Wrong password"),403
- session.clear();session["auth"]=True;session["csrf"]=secrets.token_urlsafe(24);return jsonify(ok=True,csrf=session["csrf"])
+    if not password:
+        return jsonify(error="Set WEB_ADMIN_PASSWORD in .env"), 503
+    if not secrets.compare_digest(str((request.json or {}).get("password", "")), password):
+        return jsonify(error="Wrong password"), 403
+    session.clear()
+    session["auth"] = True
+    session["csrf"] = secrets.token_urlsafe(24)
+    return jsonify(ok=True, csrf=session["csrf"])
+
+
 @app.get("/api/session")
-def status(): return jsonify(logged_in=bool(session.get("auth")),csrf=session.get("csrf"))
+def status():
+    return jsonify(logged_in=bool(session.get("auth")), csrf=session.get("csrf"))
+
+
 @app.post("/logout")
 @auth
 def logout():
- if not csrf(): return jsonify(error="CSRF check failed"),403
- session.clear();return jsonify(ok=True)
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    session.clear()
+    return jsonify(ok=True)
+
+
 @app.get("/api/words")
 @auth
 def words():
- e=ready()
- if e:return e
- return jsonify(db.table("words").select("*").order("phrase").execute().data)
+    error = ready()
+    if error:
+        return error
+    data = db.table("words").select("*").order("phrase").execute().data or []
+    return jsonify(data)
+
+
 @app.post("/api/words")
 @auth
 def add():
- if not csrf():return jsonify(error="CSRF check failed"),403
- e=ready()
- if e:return e
- d=request.json or {}; required=("phrase","transcription","translation","example")
- if any(not str(d.get(k,"")).strip() for k in required):return jsonify(error="Phrase, pronunciation, translation and example are required"),400
- row={k:str(d.get(k,"")).strip() for k in (*required,"example_translation","category")};row["category"]=row["category"] or "general"
- r=db.table("words").insert(row).execute();return jsonify(r.data[0]),201
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    row, issue = validate_word(request.get_json(silent=True))
+    if issue:
+        return jsonify(error=issue), 400
+    key_phrase = normalize_phrase(row["phrase"])
+    if any(normalize_phrase(item["phrase"]) == key_phrase for item in existing_phrases()):
+        return jsonify(error="Такая фраза уже есть в словаре"), 409
+    result = db.table("words").insert(row).execute()
+    return jsonify(result.data[0]), 201
+
+
 @app.put("/api/words/<int:wid>")
 @auth
 def edit(wid):
- if not csrf():return jsonify(error="CSRF check failed"),403
- e=ready()
- if e:return e
- d=request.json or {};keys=("phrase","transcription","translation","example","example_translation","category");row={k:str(d[k]).strip() for k in keys if k in d}
- if not row.get("phrase") or not row.get("translation"):return jsonify(error="Phrase and translation are required"),400
- r=db.table("words").update(row).eq("id",wid).execute();return jsonify(r.data[0] if r.data else {"ok":True})
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    raw = request.get_json(silent=True) or {}
+    row = {field: str(raw[field] or "").strip() for field in FIELDS if field in raw}
+    if not row.get("phrase") or not row.get("translation"):
+        return jsonify(error="Фраза и перевод обязательны"), 400
+    key_phrase = normalize_phrase(row["phrase"])
+    if any(item["id"] != wid and normalize_phrase(item["phrase"]) == key_phrase
+           for item in existing_phrases()):
+        return jsonify(error="Такая фраза уже есть в словаре"), 409
+    result = db.table("words").update(row).eq("id", wid).execute()
+    return jsonify(result.data[0] if result.data else {"ok": True})
+
+
+@app.post("/api/words/import")
+@auth
+def import_words():
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    payload = request.get_json(silent=True)
+    records = payload.get("words") if isinstance(payload, dict) else payload
+    if not isinstance(records, list):
+        return jsonify(error="Ожидается массив JSON или объект с массивом words"), 400
+    if len(records) > 2000:
+        return jsonify(error="За один импорт можно загрузить не более 2000 записей"), 400
+
+    seen = {normalize_phrase(item["phrase"]) for item in existing_phrases()}
+    accepted, duplicates, invalid = [], [], []
+    for index, raw in enumerate(records, start=1):
+        row, issue = validate_word(raw)
+        if issue:
+            invalid.append({"index": index, "error": issue})
+            continue
+        normalized = normalize_phrase(row["phrase"])
+        if normalized in seen:
+            duplicates.append({"index": index, "phrase": row["phrase"]})
+            continue
+        seen.add(normalized)
+        accepted.append(row)
+
+    inserted = 0
+    for offset in range(0, len(accepted), 100):
+        batch = accepted[offset:offset + 100]
+        result = db.table("words").insert(batch).execute()
+        inserted += len(result.data or [])
+    return jsonify(inserted=inserted, duplicates=duplicates, invalid=invalid,
+                   received=len(records), skipped=len(duplicates) + len(invalid))
+
+
 @app.delete("/api/words/<int:wid>")
 @auth
 def delete(wid):
- if not csrf():return jsonify(error="CSRF check failed"),403
- e=ready()
- if e:return e
- db.table("words").delete().eq("id",wid).execute();return jsonify(ok=True)
-if __name__=="__main__":
- if not password:print("Set WEB_ADMIN_PASSWORD in .env first")
- app.run(host=os.getenv("WEB_HOST","127.0.0.1"),port=int(os.getenv("WEB_PORT","5050")),debug=False)
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    db.table("words").delete().eq("id", wid).execute()
+    return jsonify(ok=True)
+
+
+if __name__ == "__main__":
+    if not password:
+        print("Set WEB_ADMIN_PASSWORD in .env first")
+    app.run(host=os.getenv("WEB_HOST", "127.0.0.1"),
+            port=int(os.getenv("WEB_PORT", "5050")), debug=False)
