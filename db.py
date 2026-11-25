@@ -133,7 +133,7 @@ def get_user_stats(user_id: str) -> dict:
     all_words = get_all_words()
     prog = supabase.table("user_progress").select("*").eq("user_id", user_id).execute().data or []
     now = datetime.now(timezone.utc)
-    learned = sum(1 for p in prog if p.get("correct_streak", 0) >= 3)
+    learned = sum(1 for p in prog if (p.get("correct_streak") or 0) >= 3)
     mistakes = sum(1 for p in prog if p.get("in_mistakes_pool"))
     due = sum(
         1 for p in prog
@@ -168,7 +168,7 @@ def get_lesson_words(user_id: str, mode: str = "sprint", limit: int = 5) -> list
         selected.sort(key=lambda item: (_progress_datetime(item[0].get("next_review")), -item[0].get("mistakes_count", 0)))
         return [w for _, w in selected[:limit]]
     if mode == "hardest":
-        selected = sorted(known, key=lambda item: (-item[0].get("mistakes_count", 0), _progress_datetime(item[0].get("last_review_at"))))
+        selected = sorted(known, key=lambda item: (-(item[0].get("mistakes_count") or 0), _progress_datetime(item[0].get("last_review_at"))))
         return [w for p, w in selected if p.get("mistakes_count", 0) > 0][:limit]
     if mode == "exam":
         pool = list(all_words.values())
@@ -219,7 +219,7 @@ def record_answer(user_id: str, word_id: int, is_correct: bool):
 
     row = res[0]
     if is_correct:
-        new_streak = row["correct_streak"] + 1
+        new_streak = (row.get("correct_streak") or 0) + 1
         in_mistakes = row["in_mistakes_pool"] if new_streak < 3 else False
         hours = [12, 24, 72, 168, 336, 720][min(new_streak - 1, 5)]
         supabase.table("user_progress").update({
@@ -231,7 +231,7 @@ def record_answer(user_id: str, word_id: int, is_correct: bool):
     else:
         supabase.table("user_progress").update({
             "correct_streak": 0,
-            "mistakes_count": row["mistakes_count"] + 1,
+            "mistakes_count": (row.get("mistakes_count") or 0) + 1,
             "in_mistakes_pool": True,
             "last_review_at": now.isoformat(),
             "next_review": (now + timedelta(minutes=10)).isoformat()
