@@ -4,6 +4,7 @@ import random
 import asyncio
 import threading
 import time
+from html import escape as html_escape
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
@@ -29,11 +30,17 @@ SESSIONS: dict[str, dict] = {}
 
 
 def format_word_card(w: dict) -> str:
+    phrase = html_escape(str(w.get("phrase") or ""), quote=False)
+    transcription = html_escape(str(w.get("transcription") or ""), quote=False)
+    translation = html_escape(str(w.get("translation") or ""), quote=False)
+    example = html_escape(str(w.get("example") or ""), quote=False)
+    example_translation = html_escape(str(w.get("example_translation") or ""), quote=False)
     return (
-        f"🇬🇧 <b>{w['phrase']}</b>\n"
-        f"🗣 Произношение: <i>[{w['transcription']}]</i>\n"
-        f"🇷🇺 Перевод: <b>{w['translation']}</b>\n"
-        f"🎬 Пример: <i>«{w['example']}»</i>\n" + (f"🇷🇺 Перевод примера: <i>«{w.get('example_translation','')}»</i>\n" if w.get('example_translation') else "")
+        f"🇬🇧 <b>{phrase}</b>\n"
+        f"🗣 Произношение: <i>[{transcription}]</i>\n"
+        f"🇷🇺 Перевод: <b>{translation}</b>\n"
+        f"🎬 Пример: <i>«{example}»</i>\n" +
+        (f"🇷🇺 Перевод примера: <i>«{example_translation}»</i>\n" if example_translation else "")
     )
 
 
@@ -252,7 +259,7 @@ async def tg_add_word(message: Message):
         return
     try:
         db.add_new_word(*parts[:4], example_translation=parts[4] if len(parts) == 5 else '')
-        await message.answer(f"✅ Добавлено: <b>{parts[0]}</b> — {parts[2]}", parse_mode="HTML")
+        await message.answer(f"✅ Добавлено: <b>{html_escape(parts[0], quote=False)}</b> — {html_escape(parts[2], quote=False)}", parse_mode="HTML")
     except Exception as e:
         await message.answer(f"Ошибка добавления (возможно, слово уже есть): {e}")
 
