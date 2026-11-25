@@ -231,6 +231,8 @@ def import_words():
     error = ready()
     if error:
         return error
+    if request.content_length and request.content_length > 2 * 1024 * 1024:
+        return jsonify(error="Файл импорта не должен превышать 2 МБ"), 413
     payload = request.get_json(silent=True)
     records = payload.get("words") if isinstance(payload, dict) else payload
     if not isinstance(records, list):
