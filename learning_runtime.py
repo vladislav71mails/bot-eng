@@ -26,6 +26,7 @@ def serialize_session(session: dict) -> tuple[list[int], dict]:
         "correct_count": max(0, int(session.get("correct_count") or 0)),
         "exam_mistakes": max(0, int(session.get("exam_mistakes") or 0)),
         "seen_item_ids": [],
+        "awaiting_text_item_id": session.get("awaiting_text_item_id"),
     }
     for value in session.get("seen_cards") or session.get("seen_item_ids") or []:
         try:
@@ -86,6 +87,7 @@ def restore_session(record: dict, published_items: list[dict]) -> dict:
         "seen_cards": seen,
         "status": status,
         "answer_options": [],
+        "awaiting_text_item_id": state.get("awaiting_text_item_id"),
     }
 
 
