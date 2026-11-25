@@ -127,44 +127,57 @@ def get_user_stats(user_id: str) -> dict:
     }
 
 
+def _progress_datetime(value):
+    if not value:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
 def get_lesson_words(user_id: str, mode: str = "sprint", limit: int = 5) -> list[dict]:
+    """Select overdue words first and revisit old learned words when caught up."""
     all_words = {w["id"]: w for w in get_all_words()}
-    prog_res = supabase.table("user_progress").select("*").eq("user_id", user_id).execute().data
-    prog_map = {p["word_id"]: p for p in prog_res}
+    progress = supabase.table("user_progress").select("*").eq("user_id", user_id).execute().data or []
     now = datetime.now(timezone.utc)
+    progress_by_word = {p["word_id"]: p for p in progress}
+    known = [(p, all_words[p["word_id"]]) for p in progress if p["word_id"] in all_words]
 
     if mode == "mistakes":
-        mistake_ids = [p["word_id"] for p in prog_res if p["in_mistakes_pool"]]
-        return [all_words[wid] for wid in mistake_ids if wid in all_words][:limit]
-
+        selected = [(p, w) for p, w in known if p.get("in_mistakes_pool")]
+        selected.sort(key=lambda item: (_progress_datetime(item[0].get("next_review")), -item[0].get("mistakes_count", 0)))
+        return [w for _, w in selected[:limit]]
     if mode == "hardest":
-        sorted_prog = sorted(prog_res, key=lambda x: x["mistakes_count"], reverse=True)
-        hard_ids = [p["word_id"] for p in sorted_prog if p["mistakes_count"] > 0]
-        return [all_words[wid] for wid in hard_ids if wid in all_words][:limit]
-
+        selected = sorted(known, key=lambda item: (-item[0].get("mistakes_count", 0), _progress_datetime(item[0].get("last_review_at"))))
+        return [w for p, w in selected if p.get("mistakes_count", 0) > 0][:limit]
     if mode == "exam":
-        words_list = list(all_words.values())
-        random.shuffle(words_list)
-        return words_list[:20]
+        pool = list(all_words.values())
+        random.shuffle(pool)
+        return pool[:limit]
 
-    due_words = []
-    new_words = []
-    for wid, word in all_words.items():
-        if wid not in prog_map:
-            new_words.append(word)
-        else:
-            next_rev = datetime.fromisoformat(prog_map[wid]["next_review"])
-            if next_rev <= now:
-                due_words.append(word)
+    due = [(p, w) for p, w in known if _progress_datetime(p.get("next_review")) <= now]
+    due.sort(key=lambda item: (
+        not item[0].get("in_mistakes_pool", False),
+        _progress_datetime(item[0].get("next_review")),
+        -item[0].get("mistakes_count", 0),
+    ))
+    if mode == "review":
+        candidates = due + [(p, w) for p, w in known if w["id"] not in {x[1]["id"] for x in due}]
+        candidates.sort(key=lambda item: (
+            not item[0].get("in_mistakes_pool", False),
+            _progress_datetime(item[0].get("next_review")) > now,
+            _progress_datetime(item[0].get("last_review_at")),
+        ))
+        return [w for _, w in candidates[:limit]]
 
-    random.shuffle(due_words)
-    random.shuffle(new_words)
-    selected = (due_words + new_words)[:limit]
-
-    if not selected:
-        selected = random.sample(list(all_words.values()), min(limit, len(all_words)))
+    selected = [w for _, w in due[:limit]]
+    new_words = [w for wid, w in all_words.items() if wid not in progress_by_word]
+    selected.extend(new_words[:max(0, limit - len(selected))])
+    if len(selected) < limit:
+        selected_ids = {w["id"] for w in selected}
+        old_known = [(p, w) for p, w in known if w["id"] not in selected_ids]
+        old_known.sort(key=lambda item: _progress_datetime(item[0].get("last_review_at")))
+        selected.extend(w for _, w in old_known[:limit - len(selected)])
     return selected
-
 
 def record_answer(user_id: str, word_id: int, is_correct: bool):
     res = supabase.table("user_progress").select("*").eq("user_id", user_id).eq("word_id", word_id).execute().data
@@ -177,7 +190,8 @@ def record_answer(user_id: str, word_id: int, is_correct: bool):
             "correct_streak": 1 if is_correct else 0,
             "mistakes_count": 0 if is_correct else 1,
             "in_mistakes_pool": not is_correct,
-            "next_review": (now + timedelta(hours=12 if is_correct else 0)).isoformat()
+            "next_review": (now + timedelta(hours=12 if is_correct else 0)).isoformat(),
+            "last_review_at": now.isoformat()
         }
         supabase.table("user_progress").insert(data).execute()
         return
@@ -186,10 +200,11 @@ def record_answer(user_id: str, word_id: int, is_correct: bool):
     if is_correct:
         new_streak = row["correct_streak"] + 1
         in_mistakes = row["in_mistakes_pool"] if new_streak < 3 else False
-        hours = [12, 24, 72, 168, 336][min(new_streak - 1, 4)]
+        hours = [12, 24, 72, 168, 336, 720][min(new_streak - 1, 5)]
         supabase.table("user_progress").update({
             "correct_streak": new_streak,
             "in_mistakes_pool": in_mistakes,
+            "last_review_at": now.isoformat(),
             "next_review": (now + timedelta(hours=hours)).isoformat()
         }).eq("id", row["id"]).execute()
     else:
@@ -197,7 +212,8 @@ def record_answer(user_id: str, word_id: int, is_correct: bool):
             "correct_streak": 0,
             "mistakes_count": row["mistakes_count"] + 1,
             "in_mistakes_pool": True,
-            "next_review": now.isoformat()
+            "last_review_at": now.isoformat(),
+            "next_review": (now + timedelta(minutes=10)).isoformat()
         }).eq("id", row["id"]).execute()
 
 
