@@ -387,11 +387,10 @@ async def tg_answer(cb: CallbackQuery):
             )
         except Exception:
             pass
-        session["queue"].append(current_word)
         if session["mode"] == "exam":
             session["exam_mistakes"] += 1
-            extra = random.sample(session["all_words"], min(5, len(session["all_words"])))
-            session["queue"].extend(extra)
+        else:
+            session["queue"].append(current_word)
 
     await asyncio.sleep(1.2)
     await tg_send_step(cb.message.chat.id, cb.from_user.id, s_key)
@@ -684,11 +683,10 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
                 ),
             )
             _vk_track_message(session, response)
-            session["queue"].append(current_word)
             if session["mode"] == "exam":
                 session["exam_mistakes"] += 1
-                extra = random.sample(session["all_words"], min(5, len(session["all_words"])))
-                session["queue"].extend(extra)
+            else:
+                session["queue"].append(current_word)
 
 
         time.sleep(0.5)
