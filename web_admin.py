@@ -107,6 +107,46 @@ def words():
     return jsonify(data)
 
 
+@app.get("/api/words/page")
+@auth
+def words_page():
+    error = ready()
+    if error:
+        return error
+    try:
+        page = max(1, int(request.args.get("page", "1")))
+        per_page = min(100, max(10, int(request.args.get("per_page", "50"))))
+    except ValueError:
+        return jsonify(error="Некорректные параметры страницы"), 400
+    search = re.sub(r"[%_,()]", " ", request.args.get("q", "").strip())[:80].strip()
+    category = request.args.get("category", "").strip()
+    query = db.table("words").select("*", count="exact").order("phrase")
+    if category:
+        query = query.eq("category", category)
+    if search:
+        pattern = f"%{search}%"
+        query = query.or_(
+            f"phrase.ilike.{pattern},transcription.ilike.{pattern},"
+            f"translation.ilike.{pattern},example.ilike.{pattern},"
+            f"example_translation.ilike.{pattern},category.ilike.{pattern}"
+        )
+    start = (page - 1) * per_page
+    result = query.range(start, start + per_page - 1).execute()
+    total = result.count or 0
+    return jsonify(data=result.data or [], total=total, page=page, per_page=per_page,
+                   pages=max(1, (total + per_page - 1) // per_page))
+
+
+@app.get("/api/categories")
+@auth
+def categories():
+    error = ready()
+    if error:
+        return error
+    rows = db.table("words").select("category").execute().data or []
+    return jsonify(sorted({(row.get("category") or "general").strip() for row in rows if (row.get("category") or "general").strip()}, key=str.casefold))
+
+
 @app.post("/api/words")
 @auth
 def add():
