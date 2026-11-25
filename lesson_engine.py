@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import random
 from collections import defaultdict
+from datetime import datetime, timezone
 
 LEVELS = ("A1", "A2", "B1", "B2", "C1", "C2")
 TYPE_TO_SKILL = {
@@ -76,8 +77,18 @@ def select_items(items: list[dict], skill_levels: list[dict] | dict | None = Non
         due = p.get("next_review")
         mistakes = bool(p.get("in_mistakes_pool"))
         mastery = int(p.get("mastery_score") or 0)
-        # Due/mistake items first, then low mastery; random tie-break avoids fixed order.
-        return (0 if mistakes else 1, 0 if due is None else 1, mastery, rng.random())
+        attempts = int(p.get("total_attempts") or 0)
+        is_due = False
+        if due:
+            try:
+                parsed = datetime.fromisoformat(str(due).replace("Z", "+00:00"))
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                is_due = parsed <= datetime.now(timezone.utc)
+            except (TypeError, ValueError):
+                is_due = False
+        # Prioritise mistake-pool and genuinely due items, then weak/untouched items.
+        return (0 if mistakes else 1, 0 if is_due else 1, mastery, attempts, rng.random())
 
     for skill in pools:
         pools[skill].sort(key=rank)
