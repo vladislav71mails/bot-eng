@@ -56,7 +56,7 @@ Keep the panel bound to `127.0.0.1`; do not expose it publicly without HTTPS and
 
 ## Smart review and daily reminders
 
-The bot prioritizes words whose `next_review` time has arrived, then new words. When the learner has caught up on new material, it brings back previously studied words, starting with the least recently reviewed. The dedicated **🔁 Повторить старые слова** mode (or Telegram `/review`) practices words with existing progress only.
+The exam mode now uses a fixed set of up to 20 questions; wrong answers count toward the two-error limit but do not silently add extra questions. The bot prioritizes words whose `next_review` time has arrived, then new words. When the learner has caught up on new material, it brings back previously studied words, starting with the least recently reviewed. The dedicated **🔁 Повторить старые слова** mode (or Telegram `/review`) practices words with existing progress only.
 
 Correct answers gradually extend the interval (12 hours, 1 day, 3 days, 7 days, 14 days, then 30 days). Multiple-choice distractors are unique, and answer callbacks are checked against the active question and its actual options so stale buttons cannot record an answer for a different word. Account linking also preserves review timestamps and reminder preferences when progress is merged. A wrong answer resets the correct streak, adds the word to the mistakes pool and schedules another attempt after 10 minutes. This is a lightweight SM-2-inspired schedule rather than a claim of a scientifically calibrated model.
 
