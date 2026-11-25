@@ -1,0 +1,553 @@
+import os
+import json
+import random
+import asyncio
+import threading
+import time
+from dotenv import load_dotenv
+
+# Telegram (aiogram 3)
+from aiogram import Bot as TgBot, Dispatcher, F
+from aiogram.types import (
+    Message,
+    CallbackQuery,
+    InlineKeyboardMarkup,
+    InlineKeyboardButton,
+    FSInputFile,
+)
+from aiogram.filters import Command
+
+from vk_client import VkWorkspaceBot
+import db
+from tts_engine import tts
+
+load_dotenv()
+
+SESSIONS: dict[str, dict] = {}
+
+
+def format_word_card(w: dict) -> str:
+    return (
+        f"🇬🇧 <b>{w['phrase']}</b>\n"
+        f"🗣 Произношение: <i>[{w['transcription']}]</i>\n"
+        f"🇷🇺 Перевод: <b>{w['translation']}</b>\n"
+        f"🎬 Пример: <i>«{w['example']}»</i>"
+    )
+
+
+def format_word_card_plain(w: dict) -> str:
+    return (
+        f"🇬🇧 {w['phrase']}\n"
+        f"🗣 Произношение: [{w['transcription']}]\n"
+        f"🇷🇺 Перевод: {w['translation']}\n"
+        f"🎬 Пример: «{w['example']}»"
+    )
+
+
+def build_question(session: dict) -> tuple[dict, list[dict], bool]:
+    """Строит карточку знакомства или вопрос с вариантами перевода (слово или целая фраза)."""
+    queue = session["queue"]
+    current_word = queue[0]
+    all_words = session["all_words"]
+    mode = session["mode"]
+
+    if mode == "sprint" and current_word["id"] not in session["seen_cards"]:
+        session["seen_cards"].add(current_word["id"])
+        buttons = [
+            {"text": "🔊 Послушать", "cb": f"audio:{current_word['id']}"},
+            {"text": "Дальше ➡️", "cb": "next_card"},
+        ]
+        return current_word, buttons, True
+
+    distractors = [w["translation"] for w in all_words if w["id"] != current_word["id"]]
+    wrong_options = random.sample(distractors, min(3, len(distractors)))
+    options = wrong_options + [current_word["translation"]]
+    random.shuffle(options)
+
+    buttons = []
+    for idx, opt in enumerate(options):
+        is_right = 1 if opt == current_word["translation"] else 0
+        label = opt if len(opt) <= 60 else opt[:57] + "…"
+        buttons.append({"text": label, "cb": f"ans:{current_word['id']}:{is_right}:{idx}"})
+
+    buttons.append({"text": "🔊 Произношение", "cb": f"audio:{current_word['id']}"})
+    return current_word, buttons, False
+
+
+def start_training(session_key: str, user_id: str, mode: str) -> dict | None:
+    limit = 20 if mode == "exam" else 5
+    words = db.get_lesson_words(user_id, mode=mode, limit=limit)
+    if not words:
+        return None
+
+    SESSIONS[session_key] = {
+        "user_id": user_id,
+        "mode": mode,
+        "queue": words,
+        "all_words": db.get_all_words(),
+        "seen_cards": set(),
+        "exam_mistakes": 0,
+        "total_answered": 0,
+        "last_msg_id": None,  # id последнего сообщения бота (для удаления)
+    }
+    return SESSIONS[session_key]
+
+
+# ==========================================
+# 1. TELEGRAM HANDLERS (AIOGRAM 3)
+# ==========================================
+tg_bot = TgBot(token=os.getenv("TG_BOT_TOKEN"))
+dp = Dispatcher()
+
+
+def tg_main_menu(user: dict) -> tuple[str, InlineKeyboardMarkup]:
+    st = db.get_user_stats(user["id"])
+    linked = db.is_linked(user)
+    link_block = (
+        "✅ Аккаунты Telegram и VK уже привязаны — прогресс общий.\n\n"
+        if linked
+        else (
+            "Привязать аккаунт из VK WorkSpace / VK Teams:\n"
+            "1. В боте VK нажмите «🔗 Код привязки» или напишите «код»\n"
+            "2. Здесь отправьте: <code>/link 1234</code> (вместо 1234 — ваш код)\n\n"
+        )
+    )
+    text = (
+        f"📚 <b>Тренажёр английского</b>\n\n"
+        f"Выучено слов: <b>{st['learned']} / {st['total']}</b>\n"
+        f"В пуле ошибок: <b>{st['mistakes']}</b>\n\n"
+        f"{link_block}"
+        f"Добавить новое слово:\n"
+        f"<code>слово | произношение | перевод | пример</code>"
+    )
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="🎯 Урок (5 слов)", callback_data="mode:sprint")],
+            [InlineKeyboardButton(text="⚠️ Мои ошибки", callback_data="mode:mistakes")],
+            [InlineKeyboardButton(text="📝 Экзамен (20 слов, макс. 2 ошибки)", callback_data="mode:exam")],
+            [InlineKeyboardButton(text="🔥 Топ сложных слов", callback_data="mode:hardest")],
+        ]
+    )
+    return text, kb
+
+
+async def _tg_delete_last(session: dict | None, chat_id: int):
+    """Удаляет предыдущее сообщение бота, если оно есть."""
+    if not session:
+        return
+    msg_id = session.get("last_msg_id")
+    if not msg_id:
+        return
+    try:
+        await tg_bot.delete_message(chat_id, msg_id)
+    except Exception:
+        pass
+    session["last_msg_id"] = None
+
+
+@dp.message(Command("start", "menu"))
+async def tg_start(message: Message):
+    user = db.get_or_create_user("tg", message.from_user.id)
+    text, kb = tg_main_menu(user)
+    await message.answer(text, reply_markup=kb, parse_mode="HTML")
+
+
+@dp.message(Command("link"))
+async def tg_link_account(message: Message):
+    parts = (message.text or "").strip().split()
+    if len(parts) != 2:
+        await message.answer(
+            "Введите 4-значный код из VK:\n<code>/link 4829</code>\n\n"
+            "Код можно получить в боте VK WorkSpace / VK Teams кнопкой «🔗 Код привязки» или командой «код».",
+            parse_mode="HTML",
+        )
+        return
+
+    ok, msg = db.link_tg_by_code(message.from_user.id, parts[1])
+    if not ok:
+        await message.answer(f"❌ {msg}")
+        return
+
+    user = db.get_or_create_user("tg", message.from_user.id)
+    text, kb = tg_main_menu(user)
+    await message.answer(f"✅ {msg}\n\n{text}", reply_markup=kb, parse_mode="HTML")
+
+
+@dp.message(F.text.contains("|"))
+async def tg_add_word(message: Message):
+    parts = [p.strip() for p in message.text.split("|")]
+    if len(parts) != 4:
+        await message.answer(
+            "Формат: <code>слово | произношение | перевод | пример</code>",
+            parse_mode="HTML",
+        )
+        return
+    try:
+        db.add_new_word(*parts)
+        await message.answer(f"✅ Добавлено: <b>{parts[0]}</b> — {parts[2]}", parse_mode="HTML")
+    except Exception as e:
+        await message.answer(f"Ошибка добавления (возможно, слово уже есть): {e}")
+
+
+async def tg_send_step(chat_id: int, tg_user_id: int, session_key: str):
+    session = SESSIONS.get(session_key)
+
+    # Удаляем предыдущее сообщение бота (вопрос / карточку / результат)
+    await _tg_delete_last(session, chat_id)
+
+    if not session or not session["queue"]:
+        user = db.get_or_create_user("tg", tg_user_id)
+        text, kb = tg_main_menu(user)
+        prefix = "🎉 <b>Тренировка завершена!</b>\n\n"
+        if session and session["mode"] == "exam":
+            passed = session["exam_mistakes"] <= 2
+            verdict = "✅ Экзамен сдан!" if passed else "❌ Экзамен не сдан."
+            prefix = f"{verdict} Ошибок: {session['exam_mistakes']} (допустимо до 2)\n\n"
+        SESSIONS.pop(session_key, None)
+        await tg_bot.send_message(chat_id, prefix + text, reply_markup=kb, parse_mode="HTML")
+        return
+
+    word, buttons, is_card = build_question(session)
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text=b["text"], callback_data=b["cb"])] for b in buttons]
+    )
+
+    if is_card:
+        text = f"🆕 <b>Запомни фразу:</b>\n\n{format_word_card(word)}"
+        msg = await tg_bot.send_message(chat_id, text, reply_markup=kb, parse_mode="HTML")
+    else:
+        q_num = session["total_answered"] + 1
+        q_left = len(session["queue"])
+        text = (
+            f"❓ Вопрос #{q_num} (осталось: {q_left})\n\n"
+            f"Как переводится:\n🇬🇧 <b>{word['phrase']}</b> <i>[{word['transcription']}]</i>?"
+        )
+        msg = await tg_bot.send_message(chat_id, text, reply_markup=kb, parse_mode="HTML")
+
+    session["last_msg_id"] = msg.message_id
+
+
+@dp.callback_query(F.data.startswith("mode:"))
+async def tg_mode_select(cb: CallbackQuery):
+    mode = cb.data.split(":")[1]
+    user = db.get_or_create_user("tg", cb.from_user.id)
+    s_key = f"tg:{cb.from_user.id}"
+    session = start_training(s_key, user["id"], mode)
+    if not session:
+        await cb.answer("В этом разделе пока нет слов!", show_alert=True)
+        return
+    await cb.answer()
+    # Удаляем сообщение с меню (чтобы не копилось)
+    try:
+        await cb.message.delete()
+    except Exception:
+        pass
+    await tg_send_step(cb.message.chat.id, cb.from_user.id, s_key)
+
+
+@dp.callback_query(F.data == "next_card")
+async def tg_next_card(cb: CallbackQuery):
+    await cb.answer()
+    await tg_send_step(cb.message.chat.id, cb.from_user.id, f"tg:{cb.from_user.id}")
+
+
+@dp.callback_query(F.data.startswith("audio:"))
+async def tg_play_audio(cb: CallbackQuery):
+    word_id = int(cb.data.split(":")[1])
+    words = {w["id"]: w for w in db.get_all_words()}
+    if word_id in words:
+        audio_path = tts.get_audio_path(words[word_id]["phrase"], word_id)
+        await tg_bot.send_voice(cb.message.chat.id, FSInputFile(audio_path))
+    await cb.answer("🔊")
+
+
+@dp.callback_query(F.data.startswith("ans:"))
+async def tg_answer(cb: CallbackQuery):
+    _, word_id_str, is_right_str, _ = cb.data.split(":")
+    word_id = int(word_id_str)
+    is_right = is_right_str == "1"
+    s_key = f"tg:{cb.from_user.id}"
+    session = SESSIONS.get(s_key)
+    if not session or not session["queue"]:
+        await cb.answer("Сессия устарела. Нажмите /menu")
+        return
+
+    current_word = session["queue"].pop(0)
+    session["total_answered"] += 1
+    db.record_answer(session["user_id"], word_id, is_right)
+
+    if is_right:
+        await cb.answer("✅ Верно!")
+        try:
+            await cb.message.edit_text(
+                f"✅ <b>Верно!</b>\n🇬🇧 {current_word['phrase']} — {current_word['translation']}",
+                parse_mode="HTML",
+            )
+        except Exception:
+            pass
+    else:
+        await cb.answer("❌ Ошибка!", show_alert=True)
+        try:
+            await cb.message.edit_text(
+                f"❌ <b>Ошибка!</b> Добавлено в работу над ошибками.\n"
+                f"🇬🇧 {current_word['phrase']} — {current_word['translation']}\n"
+                f"🎬 {current_word['example']}",
+                parse_mode="HTML",
+            )
+        except Exception:
+            pass
+        session["queue"].append(current_word)
+        if session["mode"] == "exam":
+            session["exam_mistakes"] += 1
+            extra = random.sample(session["all_words"], min(5, len(session["all_words"])))
+            session["queue"].extend(extra)
+
+    # Небольшая пауза, чтобы пользователь успел увидеть результат, затем удаляем и идём дальше
+    await asyncio.sleep(1.2)
+    await tg_send_step(cb.message.chat.id, cb.from_user.id, s_key)
+
+
+# ==========================================
+# 2. VK WORKSPACE / VK TEAMS HANDLERS
+# ==========================================
+vk_api_url = os.getenv("VK_API_URL", "https://myteam.mail.ru/bot/v1").rstrip("/")
+vk_token = os.getenv("VK_BOT_TOKEN", "")
+
+print(f"[VK] API URL: {vk_api_url}")
+print(f"[VK] Token present: {bool(vk_token)}")
+
+vk_bot = VkWorkspaceBot(
+    token=vk_token,
+    api_url_base=vk_api_url,
+)
+
+
+def vk_send_menu(chat_id: str, user: dict, prefix: str = ""):
+    st = db.get_user_stats(user["id"])
+    linked = db.is_linked(user)
+    link_line = (
+        "✅ Telegram и VK уже привязаны — прогресс общий.\n"
+        if linked
+        else "Привязка к Telegram: кнопка «🔗 Код привязки» или напишите «код».\n"
+    )
+    text = (
+        f"{prefix}"
+        f"📚 Тренажёр английского\n\n"
+        f"Выучено слов: {st['learned']} / {st['total']}\n"
+        f"В пуле ошибок: {st['mistakes']}\n\n"
+        f"{link_line}"
+        f"Добавить слово:\nслово | произношение | перевод | пример"
+    )
+    markup = [
+        [{"text": "🎯 Урок (5 слов)", "callbackData": "mode:sprint", "style": "primary"}],
+        [{"text": "⚠️ Мои ошибки", "callbackData": "mode:mistakes", "style": "attention"}],
+        [{"text": "📝 Экзамен (20 слов)", "callbackData": "mode:exam", "style": "base"}],
+        [{"text": "🔥 Топ сложных слов", "callbackData": "mode:hardest", "style": "base"}],
+        [{"text": "🔗 Код привязки к TG", "callbackData": "link:gen", "style": "base"}],
+    ]
+    try:
+        vk_bot.send_text(
+            chat_id=chat_id,
+            text=text,
+            inline_keyboard_markup=json.dumps(markup, ensure_ascii=False),
+        )
+    except Exception as e:
+        print(f"[VK] send_menu error: {e}")
+
+
+def vk_send_step(chat_id: str, session_key: str):
+    session = SESSIONS.get(session_key)
+    if not session or not session["queue"]:
+        user = db.get_or_create_user("vk", chat_id)
+        prefix = "🎉 Тренировка завершена!\n\n"
+        if session and session["mode"] == "exam":
+            passed = session["exam_mistakes"] <= 2
+            verdict = "✅ Экзамен сдан!" if passed else "❌ Экзамен не сдан."
+            prefix = f"{verdict} Ошибок: {session['exam_mistakes']} (допустимо до 2)\n\n"
+        SESSIONS.pop(session_key, None)
+        vk_send_menu(chat_id, user, prefix=prefix)
+        return
+
+    word, buttons, is_card = build_question(session)
+    markup = [[{"text": b["text"], "callbackData": b["cb"], "style": "base"}] for b in buttons]
+
+    try:
+        if is_card:
+            text = f"🆕 Запомни фразу:\n\n{format_word_card_plain(word)}"
+            vk_bot.send_text(
+                chat_id=chat_id,
+                text=text,
+                inline_keyboard_markup=json.dumps(markup, ensure_ascii=False),
+            )
+        else:
+            q_num = session["total_answered"] + 1
+            q_left = len(session["queue"])
+            text = (
+                f"❓ Вопрос #{q_num} (осталось: {q_left})\n\n"
+                f"Как переводится:\n🇬🇧 {word['phrase']} [{word['transcription']}]?"
+            )
+            vk_bot.send_text(
+                chat_id=chat_id,
+                text=text,
+                inline_keyboard_markup=json.dumps(markup, ensure_ascii=False),
+            )
+    except Exception as e:
+        print(f"[VK] send_step error: {e}")
+
+
+def vk_message_cb(bot: VkWorkspaceBot, chat_id: str, text: str):
+    print(f"[VK] message from {chat_id}: {text[:80]!r}")
+    clean_text = (text or "").strip()
+    user = db.get_or_create_user("vk", chat_id)
+
+    if clean_text.lower() in ("/link", "код", "привязка", "/start", "старт", "меню", "/menu", "start"):
+        if clean_text.lower() in ("/link", "код", "привязка"):
+            code = db.generate_vk_link_code(chat_id)
+            bot.send_text(
+                chat_id=chat_id,
+                text=(
+                    f"🔗 Ваш 4-значный код привязки: {code}\n"
+                    f"Действует 10 минут.\n\n"
+                    f"Отправьте в Telegram-боте команду:\n/link {code}"
+                ),
+            )
+            return
+        vk_send_menu(chat_id, user)
+        return
+
+    if "|" in clean_text:
+        parts = [p.strip() for p in clean_text.split("|")]
+        if len(parts) == 4:
+            try:
+                db.add_new_word(*parts)
+                bot.send_text(chat_id=chat_id, text=f"✅ Добавлено: {parts[0]} — {parts[2]}")
+            except Exception as e:
+                bot.send_text(chat_id=chat_id, text=f"Ошибка: {e}")
+        else:
+            bot.send_text(
+                chat_id=chat_id,
+                text="Формат: слово | произношение | перевод | пример",
+            )
+        return
+
+    vk_send_menu(chat_id, user)
+
+
+def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str):
+    print(f"[VK] button from {chat_id}: {cb_data}")
+    s_key = f"vk:{chat_id}"
+    user = db.get_or_create_user("vk", chat_id)
+
+    if cb_data == "link:gen":
+        code = db.generate_vk_link_code(chat_id)
+        bot.answer_callback_query(query_id=query_id, text=f"Код: {code}")
+        bot.send_text(
+            chat_id=chat_id,
+            text=(
+                f"🔗 Код привязки к Telegram: {code}\n"
+                f"Действует 10 минут.\n\n"
+                f"В Telegram напишите:\n/link {code}"
+            ),
+        )
+        return
+
+    if cb_data.startswith("mode:"):
+        mode = cb_data.split(":")[1]
+        session = start_training(s_key, user["id"], mode)
+        if not session:
+            bot.answer_callback_query(
+                query_id=query_id,
+                text="В этом разделе пока нет слов!",
+                show_alert=True,
+            )
+            return
+        bot.answer_callback_query(query_id=query_id, text="Поехали!")
+        vk_send_step(chat_id, s_key)
+
+    elif cb_data == "next_card":
+        bot.answer_callback_query(query_id=query_id, text="")
+        vk_send_step(chat_id, s_key)
+
+    elif cb_data.startswith("audio:"):
+        word_id = int(cb_data.split(":")[1])
+        words = {w["id"]: w for w in db.get_all_words()}
+        if word_id in words:
+            try:
+                audio_path = tts.get_audio_path(words[word_id]["phrase"], word_id)
+                bot.send_file(chat_id=chat_id, file_path=audio_path)
+            except Exception as e:
+                print(f"[VK] audio error: {e}")
+                bot.send_text(chat_id=chat_id, text="Не удалось сгенерировать озвучку.")
+        bot.answer_callback_query(query_id=query_id, text="🔊")
+
+    elif cb_data.startswith("ans:"):
+        parts = cb_data.split(":")
+        if len(parts) < 3:
+            bot.answer_callback_query(query_id=query_id, text="Ошибка данных")
+            return
+        word_id = int(parts[1])
+        is_right = parts[2] == "1"
+        session = SESSIONS.get(s_key)
+        if not session or not session["queue"]:
+            bot.answer_callback_query(query_id=query_id, text="Напишите /start для меню")
+            return
+
+        current_word = session["queue"].pop(0)
+        session["total_answered"] += 1
+        db.record_answer(session["user_id"], word_id, is_right)
+
+        if is_right:
+            bot.answer_callback_query(query_id=query_id, text="✅ Верно!")
+            bot.send_text(
+                chat_id=chat_id,
+                text=f"✅ Верно!\n🇬🇧 {current_word['phrase']} — {current_word['translation']}",
+            )
+        else:
+            bot.answer_callback_query(query_id=query_id, text="❌ Ошибка!", show_alert=True)
+            bot.send_text(
+                chat_id=chat_id,
+                text=(
+                    f"❌ Ошибка! Добавлено в работу над ошибками.\n"
+                    f"🇬🇧 {current_word['phrase']} — {current_word['translation']}\n"
+                    f"🎬 {current_word['example']}"
+                ),
+            )
+            session["queue"].append(current_word)
+            if session["mode"] == "exam":
+                session["exam_mistakes"] += 1
+                extra = random.sample(session["all_words"], min(5, len(session["all_words"])))
+                session["queue"].extend(extra)
+
+        time.sleep(0.5)
+        vk_send_step(chat_id, s_key)
+
+
+def run_vk_bot():
+    if not vk_token:
+        print("[VK] VK_BOT_TOKEN не задан — VK-бот не запущен")
+        return
+    vk_bot.message_handler = vk_message_cb
+    vk_bot.button_handler = vk_button_cb
+    print("[VK] Polling started…")
+    try:
+        # Быстрая проверка, что API отвечает
+        self_info = vk_bot._get("self/get")
+        print(f"[VK] self/get OK: {self_info}")
+    except Exception as e:
+        print(f"[VK] self/get FAILED: {e}")
+        print("[VK] Проверьте VK_API_URL и VK_BOT_TOKEN в .env")
+        print("     Правильный URL можно узнать у Metabot командой /start")
+    vk_bot.start_polling()
+
+
+async def main():
+    print("Запуск VK WorkSpace / VK Teams бота в фоновом потоке...")
+    vk_thread = threading.Thread(target=run_vk_bot, daemon=True)
+    vk_thread.start()
+
+    print("Запуск Telegram бота...")
+    await dp.start_polling(tg_bot)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
