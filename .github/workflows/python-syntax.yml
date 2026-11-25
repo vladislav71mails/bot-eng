@@ -19,7 +19,9 @@ jobs:
         with:
           python-version: "3.11"
       - name: Compile application modules
-        run: python -m compileall -q db.py main.py web_admin.py vk_client.py tts_engine.py
+        run: python -m compileall -q db.py main.py web_admin.py vk_client.py tts_engine.py lesson_engine.py
+      - name: Run lesson engine unit tests
+        run: python -m unittest discover -s tests -v
       - name: Check dashboard JavaScript syntax
         run: |
           python - <<'PY'
