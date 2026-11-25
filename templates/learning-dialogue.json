@@ -1,0 +1,52 @@
+{
+  "format": "english-learning-catalogue-v1",
+  "items": [
+    {
+      "item_type": "dialogue",
+      "title": "Changing weekend plans",
+      "level": "A2",
+      "status": "draft",
+      "category": "everyday",
+      "topic": "making-plans",
+      "body": "Two friends reschedule a meeting.",
+      "translation": "Два друга переносят встречу.",
+      "example": "",
+      "example_translation": "",
+      "content": {
+        "speakers": [
+          "Mia",
+          "Noah"
+        ],
+        "lines": [
+          {
+            "speaker": "Mia",
+            "text": "Are we still on for Saturday?"
+          },
+          {
+            "speaker": "Noah",
+            "text": "Could we make it Sunday instead?"
+          },
+          {
+            "speaker": "Mia",
+            "text": "Sure, Sunday works for me."
+          }
+        ],
+        "comprehension_questions": [
+          {
+            "question": "What change does Noah suggest?",
+            "options": [
+              "Saturday morning",
+              "Sunday instead",
+              "Next weekend"
+            ],
+            "correct_answer": "Sunday instead"
+          }
+        ]
+      },
+      "tags": [
+        "dialogue",
+        "plans"
+      ]
+    }
+  ]
+}
