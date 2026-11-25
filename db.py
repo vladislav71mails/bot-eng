@@ -235,22 +235,27 @@ def add_new_word(phrase: str, transcription: str, translation: str, example: str
 
 def set_study_reminder(user_id: str, enabled: bool, reminder_time: str = "19:00", timezone_name: str = "Europe/Berlin") -> dict:
     """Save a user's daily reminder preference."""
-    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-    try:
-        ZoneInfo(timezone_name)
-    except (ZoneInfoNotFoundError, ValueError):
-        raise ValueError("Неизвестный часовой пояс. Например: Europe/Berlin")
-    if len(reminder_time) != 5 or reminder_time[2] != ":":
-        raise ValueError("Время должно быть в формате ЧЧ:ММ")
-    hour, minute = (int(part) for part in reminder_time.split(":"))
-    if not (0 <= hour <= 23 and 0 <= minute <= 59):
-        raise ValueError("Время должно быть в формате ЧЧ:ММ")
-    result = supabase.table("users").update({
-        "study_reminder_enabled": enabled,
-        "study_reminder_time": reminder_time,
-        "study_reminder_timezone": timezone_name,
-    }).eq("id", user_id).execute()
-    return result.data[0] if result.data else {"study_reminder_enabled": enabled}
+    payload = {"study_reminder_enabled": enabled}
+    if enabled:
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+        try:
+            ZoneInfo(timezone_name)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError("Неизвестный часовой пояс. Например: Europe/Berlin")
+        if len(reminder_time) != 5 or reminder_time[2] != ":":
+            raise ValueError("Время должно быть в формате ЧЧ:ММ")
+        try:
+            hour, minute = (int(part) for part in reminder_time.split(":"))
+        except ValueError:
+            raise ValueError("Время должно быть в формате ЧЧ:ММ")
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            raise ValueError("Время должно быть в формате ЧЧ:ММ")
+        payload.update({
+            "study_reminder_time": reminder_time,
+            "study_reminder_timezone": timezone_name,
+        })
+    result = supabase.table("users").update(payload).eq("id", user_id).execute()
+    return result.data[0] if result.data else payload
 
 
 def get_reminder_users() -> list[dict]:
