@@ -1,0 +1,46 @@
+{
+  "format": "english-learning-catalogue-v1",
+  "items": [
+    {
+      "item_type": "grammar",
+      "title": "Present simple vs present continuous",
+      "level": "A2",
+      "status": "draft",
+      "category": "grammar",
+      "topic": "present-tenses",
+      "body": "Use the present simple for routines and facts; use the present continuous for actions happening now or temporary situations.",
+      "translation": "Present Simple — привычки и факты; Present Continuous — действия сейчас и временные ситуации.",
+      "example": "I usually work from home, but this week I'm working at the office.",
+      "example_translation": "Обычно я работаю из дома, но на этой неделе работаю в офисе.",
+      "content": {
+        "rule": "Present simple: subject + base verb (add -s for he/she/it). Present continuous: am/is/are + verb-ing.",
+        "common_mistakes": [
+          "She work every day.",
+          "I am knowing the answer."
+        ],
+        "practice": [
+          {
+            "question": "She ___ coffee every morning.",
+            "options": [
+              "drinks",
+              "is drinking"
+            ],
+            "correct_answer": "drinks"
+          },
+          {
+            "question": "They ___ TV right now.",
+            "options": [
+              "watch",
+              "are watching"
+            ],
+            "correct_answer": "are watching"
+          }
+        ]
+      },
+      "tags": [
+        "grammar",
+        "present-tenses"
+      ]
+    }
+  ]
+}
