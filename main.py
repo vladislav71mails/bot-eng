@@ -121,14 +121,16 @@ def start_training(session_key: str, user_id: str, mode: str) -> dict | None:
 
 # Unified catalogue is the primary learner experience.
 from lesson_engine import select_items, make_choices, skill_for_item
-from learning_runtime import restore_session, filter_exam_items
+from learning_runtime import restore_session
 
 def _new_catalogue_session(user_id, platform, mode, item_type=None, period="all"):
     items = db.get_all_published_learning_items()
     if item_type:
         items = [x for x in items if x.get("item_type") == item_type]
-    if mode == "exam":
-        items = filter_exam_items(items, period)
+    if mode == "exam" and period != "all":
+        timezone_name = db.get_user_study_timezone(user_id)
+        recent_ids = set(db.get_recently_studied_item_ids(user_id, period, timezone_name))
+        items = [item for item in items if int(item["id"]) in recent_ids]
     if not items:
         return None
     if mode != "exam":
