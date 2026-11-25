@@ -4,6 +4,8 @@ import re
 import secrets
 import unicodedata
 from functools import wraps
+from flask import Response
+import json
 
 from dotenv import load_dotenv
 from flask import Flask, jsonify, request, session, render_template
@@ -179,6 +181,61 @@ def import_words():
         inserted += len(result.data or [])
     return jsonify(inserted=inserted, duplicates=duplicates, invalid=invalid,
                    received=len(records), skipped=len(duplicates) + len(invalid))
+
+
+@app.get("/api/words/export")
+@auth
+def export_words():
+    error = ready()
+    if error:
+        return error
+    data = db.table("words").select("*").order("phrase").execute().data or []
+    payload = json.dumps({"words": data}, ensure_ascii=False, indent=2)
+    return Response(
+        payload,
+        mimetype="application/json",
+        headers={"Content-Disposition": 'attachment; filename="english_dictionary_backup.json"'}
+    )
+
+
+@app.post("/api/words/bulk-category")
+@auth
+def bulk_category():
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    payload = request.get_json(silent=True) or {}
+    ids = payload.get("ids")
+    category = str(payload.get("category") or "").strip()
+    if not isinstance(ids, list) or not ids or len(ids) > 2000:
+        return jsonify(error="Выберите от 1 до 2000 записей"), 400
+    if not category or len(category) > 80:
+        return jsonify(error="Название категории должно содержать от 1 до 80 символов"), 400
+    try:
+        clean_ids = list(dict.fromkeys(int(item) for item in ids))
+    except (TypeError, ValueError):
+        return jsonify(error="Некорректный список ID"), 400
+    result = db.table("words").update({"category": category}).in_("id", clean_ids).execute()
+    return jsonify(updated=len(result.data or []), category=category)
+
+
+@app.post("/api/categories/rename")
+@auth
+def rename_category():
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    payload = request.get_json(silent=True) or {}
+    old = str(payload.get("old") or "").strip()
+    new = str(payload.get("new") or "").strip()
+    if not old or not new or len(new) > 80:
+        return jsonify(error="Укажите старое и новое название (до 80 символов)"), 400
+    result = db.table("words").update({"category": new}).eq("category", old).execute()
+    return jsonify(updated=len(result.data or []), old=old, new=new)
 
 
 @app.delete("/api/words/<int:wid>")
