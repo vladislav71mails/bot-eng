@@ -4,39 +4,56 @@ Python English phrase trainer using Supabase, Silero TTS, Telegram (aiogram) and
 
 ## Local vocabulary web panel
 
-The `feature/english-study-dashboard` branch includes a password-protected web panel for editing vocabulary. It uses the same Supabase database as the bot.
+The `feature/english-study-dashboard` branch includes a password-protected local web panel that edits the same Supabase vocabulary table as the bot.
 
-1. Install the existing bot requirements and then run `pip install -r requirements-web.txt`.
-2. Copy `templates/index.html` into the project's `templates/` folder.
-3. Run `migration.sql` in Supabase SQL Editor once. It adds `example_translation` and seeds `make sense` and `screw up` if absent.
-4. Add these variables to `.env`, choosing a long unique password and secret:
+1. Install dependencies: `pip install -r requirements-web.txt`.
+2. Add the panel variables to the real `.env` file (not only `.env.additions.example`):
 
 ```env
-WEB_ADMIN_PASSWORD=long_unique_password
-WEB_SESSION_SECRET=long_random_secret
+WEB_ADMIN_PASSWORD=your_unique_long_password
+WEB_SESSION_SECRET=your_unique_random_secret
 WEB_HOST=127.0.0.1
 WEB_PORT=5050
 WEB_HTTPS_ONLY=false
 ```
 
-5. Start the panel: `python web_admin.py`. Open `http://127.0.0.1:5050`.
+3. Run `migration-dashboard-v2.sql` once in the Supabase SQL Editor. It adds the translated-example and category fields if they are missing and creates lookup indexes. It does not delete existing data.
+4. Start with `python web_admin.py` and open `http://127.0.0.1:5050`.
 
-The panel supports phrase search, add/edit/delete, pronunciation, translation, example and translated example. Keep it on localhost; do not expose it to the Internet without HTTPS, reverse proxy hardening and stronger login protections. Supabase credentials are server-side.
+### Panel features
 
+- Add, edit and delete vocabulary entries.
+- Store the Russian translation of the English example in `example_translation`.
+- Assign categories (for example `phrasal verbs`, `work`, `travel`, `everyday`); categories are created simply by typing a new name.
+- Search phrase, pronunciation, translation, examples and category; filter by category.
+- Import up to 2,000 records from a JSON file or pasted JSON. The panel previews valid rows and duplicates; the server checks again before inserting.
+- Duplicate phrase comparison ignores case, Unicode compatibility differences and repeated/leading/trailing whitespace. Duplicates already in the database and duplicates inside the same import are skipped.
+
+### JSON format
+
+```json
+[
+  {
+    "phrase": "figure out",
+    "transcription": "фигэр аут",
+    "translation": "разобраться, понять, выяснить",
+    "example": "I need to figure out how this works.",
+    "example_translation": "Мне нужно разобраться, как это работает.",
+    "category": "phrasal verbs"
+  }
+]
+```
+
+Required fields: `phrase`, `transcription`, `translation`, `example`. Optional fields: `example_translation`, `category`. You can also wrap the array in an object with a `words` property.
+
+Keep the panel bound to `127.0.0.1`; do not expose it publicly without HTTPS and additional security controls. Supabase credentials remain server-side.
 
 ## Bot run
 
 Set the existing Telegram/VK/Supabase environment variables from `.env.example`, install `requirements.txt`, then run `python main.py`.
 
-
 ## Security reminder
 
-Do not commit `.env`. If secrets were ever committed to Git history, rotate Telegram, VK and Supabase credentials; deleting the file from a later commit is not sufficient.
+Do not commit `.env`. If secrets were ever committed to Git history or shared in chat, rotate them. Never paste real credentials into issues or messages.
 
-
-## Phrase format
-
-Current bot input: `phrase | pronunciation | translation | English example`. The web panel adds optional Russian example translation and category.
-
-
-This branch is an incremental upgrade, not a full rewrite or deployment. Test it with a backup Supabase project before switching production users.
+This is an incremental upgrade, not a deployment. Test against a backup Supabase project before using it with production vocabulary.
