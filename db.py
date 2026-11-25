@@ -196,7 +196,7 @@ def record_answer(user_id: str, word_id: int, is_correct: bool):
             "correct_streak": 1 if is_correct else 0,
             "mistakes_count": 0 if is_correct else 1,
             "in_mistakes_pool": not is_correct,
-            "next_review": (now + timedelta(hours=12 if is_correct else 0)).isoformat(),
+            "next_review": (now + timedelta(hours=12) if is_correct else now + timedelta(minutes=10)).isoformat(),
             "last_review_at": now.isoformat()
         }
         supabase.table("user_progress").insert(data).execute()
