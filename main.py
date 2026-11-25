@@ -89,6 +89,7 @@ def start_training(session_key: str, user_id: str, mode: str) -> dict | None:
         "exam_mistakes": 0,
         "total_answered": 0,
         "last_msg_id": None,  # id последнего сообщения бота (для удаления)
+        "last_audio_msg_id": None,  # id голосовой озвучки, чтобы удалять вместе с карточкой
     }
     return SESSIONS[session_key]
 
@@ -143,6 +144,13 @@ async def _tg_delete_last(session: dict | None, chat_id: int):
     except Exception:
         pass
     session["last_msg_id"] = None
+    audio_id = session.get("last_audio_msg_id")
+    if audio_id:
+        try:
+            await tg_bot.delete_message(chat_id, audio_id)
+        except Exception:
+            pass
+        session["last_audio_msg_id"] = None
 
 
 @dp.message(Command("start", "menu"))
@@ -257,7 +265,16 @@ async def tg_play_audio(cb: CallbackQuery):
     words = {w["id"]: w for w in db.get_all_words()}
     if word_id in words:
         audio_path = tts.get_audio_path(words[word_id]["phrase"], word_id)
-        await tg_bot.send_voice(cb.message.chat.id, FSInputFile(audio_path))
+        session = SESSIONS.get(f"tg:{cb.from_user.id}")
+        if session and session.get("last_audio_msg_id"):
+            try:
+                await tg_bot.delete_message(cb.message.chat.id, session["last_audio_msg_id"])
+            except Exception:
+                pass
+            session["last_audio_msg_id"] = None
+        sent_voice = await tg_bot.send_voice(cb.message.chat.id, FSInputFile(audio_path))
+        if session:
+            session["last_audio_msg_id"] = sent_voice.message_id
     await cb.answer("🔊")
 
 
@@ -474,7 +491,7 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
         if word_id in words:
             try:
                 audio_path = tts.get_audio_path(words[word_id]["phrase"], word_id)
-                bot.send_file(chat_id=chat_id, file_path=audio_path)
+                bot.send_voice(chat_id=chat_id, file_path=audio_path)
             except Exception as e:
                 print(f"[VK] audio error: {e}")
                 bot.send_text(chat_id=chat_id, text="Не удалось сгенерировать озвучку.")
