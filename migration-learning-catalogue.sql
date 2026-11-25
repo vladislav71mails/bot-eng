@@ -19,12 +19,12 @@ CREATE TABLE IF NOT EXISTS public.learning_items (
 );
 
 CREATE OR REPLACE FUNCTION public.set_learning_items_updated_at()
-RETURNS TRIGGER AS $
+RETURNS TRIGGER AS $$
 BEGIN
     NEW.updated_at = NOW();
     RETURN NEW;
 END;
-$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql;
 
 DROP TRIGGER IF EXISTS learning_items_updated_at_trigger ON public.learning_items;
 CREATE TRIGGER learning_items_updated_at_trigger
