@@ -748,11 +748,12 @@ async def study_reminder_loop():
                     local_date = local_now.date().isoformat()
                     if str(user.get("last_reminder_date") or "")[:10] == local_date:
                         continue
-                    stats = db.get_user_stats(user["id"])
+                    stats = db.get_learning_statistics(user["id"])
+                    total_items = len(db.get_all_published_learning_items())
                     due_text = (
-                        f"📚 Пора повторить английский!\n"
-                        f"Выучено: {stats['learned']} из {stats['total']} · в пуле ошибок: {stats['mistakes']}\n"
-                        f"Начните с кнопки «Повторить старые слова» или команды /review."
+                        f"📚 Пора продолжить английский!\n"
+                        f"Освоено материалов: {stats['mastered_items']} из {total_items} · в работе над ошибками: {stats['mistakes_items']}\n"
+                        f"Откройте /menu и выберите занятие или повторение."
                     )
                     delivered = False
                     if user.get("tg_id"):
