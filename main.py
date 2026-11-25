@@ -617,18 +617,7 @@ def vk_message_cb(bot: VkWorkspaceBot, chat_id: str, text: str):
             bot.send_text(chat_id=chat_id, text=f"Не удалось получить ответ AI: {exc}")
         return
     if "|" in clean_text:
-        parts = [p.strip() for p in clean_text.split("|")]
-        if len(parts) in (4, 5):
-            try:
-                db.add_new_word(*parts)
-                bot.send_text(chat_id=chat_id, text=f"✅ Добавлено: {parts[0]} — {parts[2]}")
-            except Exception as e:
-                bot.send_text(chat_id=chat_id, text=f"Ошибка: {e}")
-        else:
-            bot.send_text(
-                chat_id=chat_id,
-                text="Формат: слово | произношение | перевод | пример | перевод примера (необязательно)",
-            )
+        bot.send_text(chat_id=chat_id, text="Добавление слов через чат отключено. Все учебные материалы добавляются только через веб-панель.")
         return
 
     vk_send_menu(chat_id, user)
