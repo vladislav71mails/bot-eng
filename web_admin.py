@@ -33,6 +33,60 @@ url = os.getenv("SUPABASE_URL", "")
 # Admin catalogue writes require a privileged server-side key; never expose it to the browser.
 key = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_KEY", "")
 db = create_client(url, key) if url and key else None
+
+def auth(fn):
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        if not session.get("auth"):
+            return jsonify(error="unauthorized"), 401
+        return fn(*args, **kwargs)
+    return wrapped
+
+
+def ready():
+    if db is None:
+        return jsonify(error="Supabase credentials missing"), 503
+    return None
+
+
+def csrf():
+    token = request.headers.get("X-CSRF-Token", "")
+    expected = session.get("csrf", "")
+    return bool(token and expected and secrets.compare_digest(token, expected))
+
+
+@app.get("/")
+def home():
+    return render_template("index.html")
+
+
+@app.post("/login")
+def login():
+    if not password:
+        return jsonify(error="Set WEB_ADMIN_PASSWORD in .env"), 503
+    now = time.time()
+    client_ip = request.remote_addr or "unknown"
+    attempts = LOGIN_ATTEMPTS.get(client_ip, [])
+    attempts = [stamp for stamp in attempts if now - stamp < LOGIN_WINDOW_SECONDS]
+    if len(attempts) >= LOGIN_MAX_ATTEMPTS:
+        LOGIN_ATTEMPTS[client_ip] = attempts
+        return jsonify(error="Too many login attempts. Try again in 15 minutes."), 429
+    supplied = str((request.get_json(silent=True) or {}).get("password", ""))
+    if not secrets.compare_digest(supplied, password):
+        attempts.append(now)
+        LOGIN_ATTEMPTS[client_ip] = attempts
+        return jsonify(error="Wrong password"), 403
+    LOGIN_ATTEMPTS.pop(client_ip, None)
+    session.clear()
+    session["auth"] = True
+    session["csrf"] = secrets.token_urlsafe(32)
+    session.permanent = True
+    return jsonify(ok=True, csrf=session["csrf"])
+
+
+@app.get("/api/session")
+def status():
+    return jsonify(logged_in=bool(session.get("auth")), csrf=session.get("csrf"))
 @app.get('/api/ai/settings')
 @auth
 def get_ai_settings():
