@@ -180,13 +180,14 @@ def _new_catalogue_render(session):
     if not choices and correct: choices = make_choices(item, session["catalogue"])
     choices = list(dict.fromkeys(str(x) for x in choices if str(x).strip()))
     if correct and correct not in choices: choices.append(correct)
+    if len(choices) < 2: choices = []
     random.shuffle(choices)
     session["answer_options"] = choices
     buttons = []
     for i, value in enumerate(choices[:8]):
         buttons.append((value[:55],f"catalogue:answer:{item['id']}:{i}"))
     if not buttons:
-        if question and correct:
+        if correct:
             buttons.append(("✍️ Ответить сообщением",f"catalogue:write:{item['id']}"))
         else:
             buttons.append(("Отметить как изученное ✓",f"catalogue:done:{item['id']}"))
