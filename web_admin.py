@@ -396,7 +396,16 @@ def export_learning_items():
                 if not ids or len(ids) > 2000 or any(value <= 0 for value in ids): raise ValueError()
             except ValueError: return jsonify(error="Некорректный список ID"), 400
             query = query.in_("id", ids)
-        items = query.execute().data or []
+        items = []
+        start = 0
+        while True:
+            batch = query.range(start, start + 999).execute().data or []
+            items.extend(batch)
+            if len(batch) < 1000:
+                break
+            start += 1000
+            if start >= 20000:
+                raise ValueError("Export exceeds 20,000 item safety limit")
         include_meta = request.args.get("metadata", "true").lower() != "false"
         courses = db.table("learning_courses").select("*").order("id").execute().data or [] if include_meta else []
         categories = db.table("learning_categories").select("*").order("id").execute().data or [] if include_meta else []
