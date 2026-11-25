@@ -146,6 +146,9 @@ def _new_catalogue_session(user_id, platform, mode, item_type=None, period="all"
                "total_answered":0,"correct_count":0,"exam_mistakes":0,"answer_options":[]}
     record = db.start_persistent_learning_session(user_id, platform, mode, session)
     session["session_id"] = record["id"]
+    session["exam_period"] = period
+    if mode == "exam":
+        db.create_exam_attempt(user_id, record["id"], period, len(items))
     return session
 
 def _new_catalogue_resume(user_id, platform):
@@ -184,7 +187,14 @@ def _new_catalogue_render(session):
     return text, buttons
 
 def _new_catalogue_snapshot(session,status=None):
-    if session and session.get("session_id"): db.save_learning_session_snapshot(session,status)
+    if session and session.get("session_id"):
+        db.save_learning_session_snapshot(session,status)
+        if status == "completed" and session.get("mode") == "exam":
+            db.complete_exam_attempt(
+                session["session_id"],
+                session.get("correct_count", 0),
+                session.get("exam_mistakes", 0),
+            )
 
 async def _new_tg_show(chat_id,user_id,key):
     session=SESSIONS.get(key)
