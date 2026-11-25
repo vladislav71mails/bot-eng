@@ -269,6 +269,15 @@ def get_all_published_learning_items(page_size: int = 500) -> list[dict]:
 
 
 
+
+def get_user_study_timezone(user_id: str) -> str:
+    rows = (
+        supabase.table("users").select("study_reminder_timezone")
+        .eq("id", user_id).limit(1).execute().data or []
+    )
+    return str(rows[0].get("study_reminder_timezone") or "Europe/Berlin") if rows else "Europe/Berlin"
+
+
 def get_recently_studied_item_ids(user_id: str, period: str, timezone_name: str = "Europe/Berlin") -> list[int]:
     """Return catalogue item IDs answered by this learner in the selected exam window."""
     from zoneinfo import ZoneInfo
