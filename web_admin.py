@@ -23,6 +23,7 @@ url, key = os.getenv("SUPABASE_URL", ""), os.getenv("SUPABASE_KEY", "")
 db = create_client(url, key) if url and key else None
 FIELDS = ("phrase", "transcription", "translation", "example", "example_translation", "category")
 REQUIRED = ("phrase", "transcription", "translation", "example")
+MAX_FIELD_LENGTHS = {"phrase": 200, "transcription": 200, "translation": 1000, "example": 2000, "example_translation": 2000, "category": 80}
 
 
 def normalize_phrase(value):
@@ -63,6 +64,9 @@ def validate_word(raw):
     if missing:
         return None, "Не заполнены обязательные поля: " + ", ".join(missing)
     row["category"] = row["category"] or "general"
+    for field, maximum in MAX_FIELD_LENGTHS.items():
+        if len(row[field]) > maximum:
+            return None, f"Поле {field} превышает лимит {maximum} символов"
     return row, None
 
 
@@ -183,6 +187,40 @@ def edit(wid):
         return jsonify(error="Такая фраза уже есть в словаре"), 409
     result = db.table("words").update(row).eq("id", wid).execute()
     return jsonify(result.data[0] if result.data else {"ok": True})
+
+
+@app.post("/api/words/import/preview")
+@auth
+def preview_import_words():
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    if request.content_length and request.content_length > 2 * 1024 * 1024:
+        return jsonify(error="Файл импорта не должен превышать 2 МБ"), 413
+    payload = request.get_json(silent=True)
+    records = payload.get("words") if isinstance(payload, dict) else payload
+    if not isinstance(records, list):
+        return jsonify(error="Ожидается массив JSON или объект с массивом words"), 400
+    if len(records) > 2000:
+        return jsonify(error="За один импорт можно загрузить не более 2000 записей"), 400
+    seen = {normalize_phrase(item["phrase"]) for item in existing_phrases()}
+    accepted, duplicates, invalid = [], [], []
+    for index, raw in enumerate(records, start=1):
+        row, issue = validate_word(raw)
+        if issue:
+            invalid.append({"index": index, "error": issue})
+            continue
+        normalized = normalize_phrase(row["phrase"])
+        if normalized in seen:
+            duplicates.append({"index": index, "phrase": row["phrase"]})
+            continue
+        seen.add(normalized)
+        accepted.append(row)
+    return jsonify(received=len(records), accepted=len(accepted),
+                   duplicates=duplicates, invalid=invalid,
+                   skipped=len(duplicates) + len(invalid))
 
 
 @app.post("/api/words/import")
