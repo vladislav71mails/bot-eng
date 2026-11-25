@@ -160,10 +160,10 @@ def _new_catalogue_render(session):
     kind = item.get("item_type")
     title = html_escape(str(item.get("title") or ""), quote=False)
     body = html_escape(str(item.get("body") or ""), quote=False)
-    text = f"Материал {session['total_answered']+1} · {item.get('level','A1')} · {kind}\\n\\n"
-    text += (f"Как переводится: <b>{title}</b>?" if kind in ("word","phrase") else f"<b>{title}</b>\\n\\n{body}")
-    if item.get("translation"): text += f"\\n\\nПеревод: {html_escape(str(item['translation']),quote=False)}"
-    if item.get("example"): text += f"\\nПример: {html_escape(str(item['example']),quote=False)}"
+    text = f"Материал {session['total_answered']+1} · {item.get('level','A1')} · {kind}\n\n"
+    text += (f"Как переводится: <b>{title}</b>?" if kind in ("word","phrase") else f"<b>{title}</b>\n\n{body}")
+    if item.get("translation"): text += f"\n\nПеревод: {html_escape(str(item['translation']),quote=False)}"
+    if item.get("example"): text += f"\nПример: {html_escape(str(item['example']),quote=False)}"
     content = item.get("content") if isinstance(item.get("content"),dict) else {}
     choices = content.get("options") if isinstance(content.get("options"),list) else []
     correct = str(content.get("correct_answer") or item.get("translation") or "")
@@ -188,7 +188,8 @@ async def _new_tg_show(chat_id,user_id,key):
         if session: _new_catalogue_snapshot(session,"completed")
         SESSIONS.pop(key,None)
         text,kb=tg_main_menu(db.get_or_create_user("tg",user_id))
-        await tg_bot.send_message(chat_id,"🎉 Занятие завершено!\\n\\n"+text,reply_markup=kb,parse_mode="HTML")
+        summary = f"Результат: {session['correct_count']} верно из {session['total_answered']}. Ошибок: {session['exam_mistakes']}.\\n\\n" if session and session.get("mode") == "exam" else ""
+        await tg_bot.send_message(chat_id,"🎉 Занятие завершено!\\n"+summary+text,reply_markup=kb,parse_mode="HTML")
         return
     text,buttons=_new_catalogue_render(session)
     kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t,callback_data=c)] for t,c in buttons])
@@ -200,7 +201,8 @@ def _new_vk_show(chat_id,key):
     if not session or not session["queue"]:
         if session: _new_catalogue_snapshot(session,"completed")
         SESSIONS.pop(key,None)
-        vk_send_menu(chat_id,db.get_or_create_user("vk",chat_id),"🎉 Занятие завершено!\\n\\n")
+        summary = f"Результат: {session['correct_count']} верно из {session['total_answered']}. Ошибок: {session['exam_mistakes']}.\\n\\n" if session and session.get("mode") == "exam" else ""
+        vk_send_menu(chat_id,db.get_or_create_user("vk",chat_id),"🎉 Занятие завершено!\\n"+summary)
         return
     text,buttons=_new_catalogue_render(session)
     markup=[[{"text":t,"callbackData":c,"style":"base"}] for t,c in buttons]
@@ -222,7 +224,7 @@ async def tg_new_learning_menu(cb: CallbackQuery):
     elif action=="stats":
         levels=db.get_user_skill_levels(user["id"]); names={"vocabulary":"Слова","phrases":"Фразы","grammar":"Грамматика","listening":"Аудирование","speaking":"Разговорная практика"}
         rows=[f"{names.get(x['skill'],x['skill'])}: <b>{x['cefr_level']}</b> · уверенность {round(float(x.get('confidence') or 0))}%" for x in levels]
-        await cb.message.answer("📊 <b>Уровни навыков</b>\\n\\n"+("\\n".join(rows) if rows else "Пока нет данных — начни занятия."),parse_mode="HTML"); return
+        await cb.message.answer("📊 <b>Уровни навыков</b>\n\n"+("\n".join(rows) if rows else "Пока нет данных — начни занятия."),parse_mode="HTML"); return
     elif action=="talk":
         if ai_tutor.get_settings()["enabled"]: AI_TUTOR_SESSIONS[key]=[]; await cb.message.answer("🗣 Диалог начат. Пиши по-английски; /stop_talk — выход.")
         else: await cb.message.answer("Включи локального AI-собеседника в веб-панели.")
@@ -276,9 +278,9 @@ dp = Dispatcher()
 def tg_main_menu(user: dict) -> tuple[str, InlineKeyboardMarkup]:
     linked = db.is_linked(user)
     text = (
-        "🇬🇧 <b>English Learning</b>\\n\\n"
-        "Единая программа по опубликованным материалам. Уровень и прогресс ведутся отдельно по каждому навыку.\\n"
-        + ("✅ Telegram и VK связаны — прогресс общий.\\n" if linked else "Связать VK: получи код в VK и отправь /link 1234.\\n")
+        "🇬🇧 <b>English Learning</b>\n\n"
+        "Единая программа по опубликованным материалам. Уровень и прогресс ведутся отдельно по каждому навыку.\n"
+        + ("✅ Telegram и VK связаны — прогресс общий.\n" if linked else "Связать VK: получи код в VK и отправь /link 1234.\n")
         + "Напоминания: /reminder · настройка: /reminder 19:00 Europe/Berlin"
     )
     rows = [
@@ -576,8 +578,8 @@ vk_bot = VkWorkspaceBot(
 
 def vk_send_menu(chat_id: str, user: dict, prefix: str = ""):
     text = (
-        f"{prefix}🇬🇧 English Learning\\n\\n"
-        "Единая программа по опубликованным материалам. Прогресс и уровень отслеживаются отдельно по каждому навыку.\\n"
+        f"{prefix}🇬🇧 English Learning\n\n"
+        "Единая программа по опубликованным материалам. Прогресс и уровень отслеживаются отдельно по каждому навыку.\n"
         "Напоминания: напоминание 19:00 Europe/Berlin · отключить: напоминание выкл"
     )
     markup = [
@@ -761,8 +763,8 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
             session=_new_catalogue_resume(user["id"],"vk")
             if not session: bot.answer_callback_query(query_id=query_id,text="Нет сохранённого занятия",show_alert=True); return
         elif action=="stats":
-            levels=db.get_user_skill_levels(user["id"]); body="\\n".join(f"{x['skill']}: {x['cefr_level']} ({round(float(x.get('confidence') or 0))}%)" for x in levels) or "Пока нет данных."
-            bot.answer_callback_query(query_id=query_id,text="Статистика"); bot.send_text(chat_id=chat_id,text="📊 Уровни навыков\\n"+body); return
+            levels=db.get_user_skill_levels(user["id"]); body="\n".join(f"{x['skill']}: {x['cefr_level']} ({round(float(x.get('confidence') or 0))}%)" for x in levels) or "Пока нет данных."
+            bot.answer_callback_query(query_id=query_id,text="Статистика"); bot.send_text(chat_id=chat_id,text="📊 Уровни навыков\n"+body); return
         elif action=="talk":
             if ai_tutor.get_settings()["enabled"]: AI_TUTOR_SESSIONS[f"vk:{chat_id}"]=[]; bot.send_text(chat_id=chat_id,text="Диалог начат. Пиши по-английски; выход: стоп диалог.")
             else: bot.send_text(chat_id=chat_id,text="Включи AI-собеседника в веб-панели.")
