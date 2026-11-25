@@ -91,7 +91,7 @@ def link_tg_by_code(tg_user_id: int, code: str) -> tuple[bool, str]:
 
     target_user = res.data[0]
     expires_raw = target_user.get("link_code_expires_at")
-    if not expires_raw or datetime.fromisoformat(expires_raw) < now:
+    if not expires_raw or _progress_datetime(expires_raw) < now:
         return False, "Срок действия кода истёк (10 минут). Сгенерируйте новый в VK WorkSpace."
 
     # Если этот tg_user_id уже был привязан к другой строке — отвязываем
@@ -102,12 +102,21 @@ def link_tg_by_code(tg_user_id: int, code: str) -> tuple[bool, str]:
             temp_tg_user = row
             supabase.table("users").update({"tg_id": None}).eq("id", row["id"]).execute()
 
-    # Привязываем Telegram к строке VK и сбрасываем использованный код
-    supabase.table("users").update({
+    # Привязываем Telegram к строке VK и сбрасываем использованный код.
+    # Если у временного TG-профиля были включены напоминания, переносим настройки.
+    target_update = {
         "tg_id": int(tg_user_id),
         "link_code": None,
-        "link_code_expires_at": None
-    }).eq("id", target_user["id"]).execute()
+        "link_code_expires_at": None,
+    }
+    if temp_tg_user and temp_tg_user.get("study_reminder_enabled") and not target_user.get("study_reminder_enabled"):
+        target_update.update({
+            "study_reminder_enabled": True,
+            "study_reminder_time": temp_tg_user.get("study_reminder_time") or "19:00",
+            "study_reminder_timezone": temp_tg_user.get("study_reminder_timezone") or "Europe/Berlin",
+            "last_reminder_date": temp_tg_user.get("last_reminder_date"),
+        })
+    supabase.table("users").update(target_update).eq("id", target_user["id"]).execute()
 
     if temp_tg_user:
         _merge_progress(temp_tg_user["id"], target_user["id"])
