@@ -22,11 +22,13 @@ from aiogram.filters import Command
 
 from vk_client import VkWorkspaceBot
 import db
+import ai_tutor
 from tts_engine import tts
 
 load_dotenv()
 
 SESSIONS: dict[str, dict] = {}
+AI_TUTOR_SESSIONS: dict[str, list[dict]] = {}
 
 
 def format_word_card(w: dict) -> str:
@@ -250,6 +252,38 @@ async def tg_link_account(message: Message):
 @dp.message(F.text.contains("|"))
 async def tg_reject_chat_word(message: Message):
     await message.answer("Добавление слов через чат отключено. Все учебные материалы добавляются только через веб-панель.")
+
+
+@dp.message(Command("talk"))
+async def tg_talk_start(message: Message):
+    if not ai_tutor.get_settings()["enabled"]:
+        await message.answer("AI-собеседник отключён. Включи его в веб-панели.")
+        return
+    AI_TUTOR_SESSIONS[f"tg:{message.from_user.id}"] = []
+    await message.answer("🗣 Разговорная практика включена. Пиши по-английски; для выхода отправь /stop_talk.")
+
+
+@dp.message(Command("stop_talk"))
+async def tg_talk_stop(message: Message):
+    AI_TUTOR_SESSIONS.pop(f"tg:{message.from_user.id}", None)
+    await message.answer("Разговорная практика завершена. Напиши /menu, чтобы открыть меню.")
+
+
+@dp.message(F.text)
+async def tg_ai_chat_message(message: Message):
+    history = AI_TUTOR_SESSIONS.get(f"tg:{message.from_user.id}")
+    if history is None:
+        return
+    history.append({"role": "user", "content": (message.text or "")[:4000]})
+    try:
+        answer = await ai_tutor.chat(history)
+        history.append({"role": "assistant", "content": answer})
+        del history[:-12]
+        await message.answer(answer)
+    except Exception as exc:
+        if history and history[-1].get("role") == "user":
+            history.pop()
+        await message.answer(f"Не удалось получить ответ AI: {exc}")
 
 
 async def tg_send_step(chat_id: int, tg_user_id: int, session_key: str):
