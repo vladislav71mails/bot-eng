@@ -45,7 +45,9 @@ def restore_session(record: dict, published_items: list[dict]) -> dict:
     if status not in {"active", "paused"}:
         raise ValueError("Only active or paused sessions can be restored")
 
-    raw_queue = record.get("queue") or []
+    raw_queue = record.get("queue")
+    if raw_queue is None:
+        raw_queue = []
     if not isinstance(raw_queue, list):
         raise ValueError("Saved session queue must be a list")
     by_id = {}
