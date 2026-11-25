@@ -40,31 +40,5 @@ CREATE INDEX IF NOT EXISTS learning_items_topic_idx
 CREATE UNIQUE INDEX IF NOT EXISTS learning_items_type_title_unique_idx
     ON public.learning_items (item_type, lower(btrim(title)));
 
--- Import the current vocabulary into the new catalogue once.
--- Original words and user_progress rows are deliberately preserved.
-INSERT INTO public.learning_items (
-    item_type, title, body, translation, example, example_translation,
-    level, category, topic, status, content
-)
-SELECT DISTINCT ON (lower(btrim(w.phrase)))
-    'word',
-    w.phrase,
-    COALESCE(w.transcription, ''),
-    COALESCE(w.translation, ''),
-    COALESCE(w.example, ''),
-    COALESCE(w.example_translation, ''),
-    'A1',
-    COALESCE(NULLIF(btrim(w.category), ''), 'general'),
-    '',
-    'published',
-    jsonb_build_object('legacy_word_id', w.id)
-FROM public.words AS w
-WHERE NOT EXISTS (
-    SELECT 1 FROM public.learning_items AS li
-    WHERE li.item_type = 'word'
-      AND lower(btrim(li.title)) = lower(btrim(w.phrase))
-)
-ORDER BY lower(btrim(w.phrase)), w.id;
-
-COMMENT ON TABLE public.learning_items IS
+-- The new catalogue starts empty. All new materials are imported through the admin panel.\n\nCOMMENT ON TABLE public.learning_items IS
     'Unified content catalogue for words, phrases, dialogues, listening and grammar. Draft content is not visible to learners.';
