@@ -125,29 +125,6 @@ def link_tg_by_code(tg_user_id: int, code: str) -> tuple[bool, str]:
     return True, "Аккаунт успешно привязан! Теперь прогресс в Telegram и VK WorkSpace общий."
 
 
-def get_all_words() -> list[dict]:
-    return supabase.table("words").select("*").execute().data
-
-
-def get_user_stats(user_id: str) -> dict:
-    all_words = get_all_words()
-    prog = supabase.table("user_progress").select("*").eq("user_id", user_id).execute().data or []
-    now = datetime.now(timezone.utc)
-    learned = sum(1 for p in prog if (p.get("correct_streak") or 0) >= 3)
-    mistakes = sum(1 for p in prog if p.get("in_mistakes_pool"))
-    due = sum(
-        1 for p in prog
-        if p.get("next_review") and _progress_datetime(p["next_review"]) <= now
-    )
-    return {
-        "total": len(all_words),
-        "learned": learned,
-        "mistakes": mistakes,
-        "due": due,
-        "new": max(0, len(all_words) - len(prog)),
-    }
-
-
 def _progress_datetime(value):
     if not value:
         return datetime.min.replace(tzinfo=timezone.utc)
@@ -576,16 +553,6 @@ def refresh_user_skill_level(user_id: str, skill: str, window: int = 20) -> dict
         user_id, skill, level, confidence,
         int(current.get("sample_count") or 0) + len(new_events),
     )
-
-def add_new_word(phrase: str, transcription: str, translation: str, example: str, example_translation: str = ""):
-    supabase.table("words").insert({
-        "phrase": phrase.strip(),
-        "transcription": transcription.strip(),
-        "translation": translation.strip(),
-        "example": example.strip(),
-        "example_translation": example_translation.strip()
-    }).execute()
-
 
 def set_study_reminder(user_id: str, enabled: bool, reminder_time: str = "19:00", timezone_name: str = "Europe/Berlin") -> dict:
     """Save a user's daily reminder preference."""
