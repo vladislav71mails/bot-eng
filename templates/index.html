@@ -7,6 +7,7 @@
 <main>
 <section id="login" class="card"><h2>Вход в панель</h2><input id="pw" type="password" placeholder="Пароль"><button id="in">Войти</button><p id="msg" class="status"></p></section>
 <section id="app" class="hidden">
+<div class="card"><h3>AI-собеседник · Bionic</h3><label><input id="aiEnabled" type="checkbox" style="width:auto"> Включить AI-собеседника</label><div class="grid"><div><label>Локальный API URL</label><input id="aiBaseUrl" value="http://127.0.0.1:1234/v1"></div><div><label>Модель Bionic</label><input id="aiModel" placeholder="точное имя модели"></div><div><label>Таймаут (10–240 сек.)</label><input id="aiTimeout" type="number" min="10" max="240" value="90"></div></div><p class="muted">API-ключ, если требуется, хранится только в .env как BIONIC_API_KEY.</p><button id="saveAi">Сохранить настройки AI</button><span id="aiStatus" class="status"></span></div>
 <div class="card"><b id="count">—</b> фраз в словаре <span id="categoryCount" class="muted"></span></div>
 <div class="card"><h3 id="title">Добавить фразу</h3><input type="hidden" id="id"><div class="grid">
 <div><label>Фраза *</label><input id="phrase"></div><div><label>Произношение *</label><input id="transcription"></div>
