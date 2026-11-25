@@ -31,7 +31,7 @@ def format_word_card(w: dict) -> str:
         f"🇬🇧 <b>{w['phrase']}</b>\n"
         f"🗣 Произношение: <i>[{w['transcription']}]</i>\n"
         f"🇷🇺 Перевод: <b>{w['translation']}</b>\n"
-        f"🎬 Пример: <i>«{w['example']}»</i>"
+        f"🎬 Пример: <i>«{w['example']}»</i>\n" + (f"🇷🇺 Перевод примера: <i>«{w.get('example_translation','')}»</i>\n" if w.get('example_translation') else "")
     )
 
 
@@ -40,7 +40,7 @@ def format_word_card_plain(w: dict) -> str:
         f"🇬🇧 {w['phrase']}\n"
         f"🗣 Произношение: [{w['transcription']}]\n"
         f"🇷🇺 Перевод: {w['translation']}\n"
-        f"🎬 Пример: «{w['example']}»"
+        f"🎬 Пример: «{w['example']}»\n" + (f"🇷🇺 Перевод примера: «{w.get('example_translation','')}»\n" if w.get('example_translation') else "")
     )
 
 
@@ -176,14 +176,14 @@ async def tg_link_account(message: Message):
 @dp.message(F.text.contains("|"))
 async def tg_add_word(message: Message):
     parts = [p.strip() for p in message.text.split("|")]
-    if len(parts) != 4:
+    if len(parts) not in (4, 5):
         await message.answer(
-            "Формат: <code>слово | произношение | перевод | пример</code>",
+            "Формат: <code>слово | произношение | перевод | пример | перевод примера (необязательно)</code>",
             parse_mode="HTML",
         )
         return
     try:
-        db.add_new_word(*parts)
+        db.add_new_word(*parts[:4], example_translation=parts[4] if len(parts) == 5 else '')
         await message.answer(f"✅ Добавлено: <b>{parts[0]}</b> — {parts[2]}", parse_mode="HTML")
     except Exception as e:
         await message.answer(f"Ошибка добавления (возможно, слово уже есть): {e}")
@@ -417,7 +417,7 @@ def vk_message_cb(bot: VkWorkspaceBot, chat_id: str, text: str):
 
     if "|" in clean_text:
         parts = [p.strip() for p in clean_text.split("|")]
-        if len(parts) == 4:
+        if len(parts) in (4, 5):
             try:
                 db.add_new_word(*parts)
                 bot.send_text(chat_id=chat_id, text=f"✅ Добавлено: {parts[0]} — {parts[2]}")
@@ -426,7 +426,7 @@ def vk_message_cb(bot: VkWorkspaceBot, chat_id: str, text: str):
         else:
             bot.send_text(
                 chat_id=chat_id,
-                text="Формат: слово | произношение | перевод | пример",
+                text="Формат: слово | произношение | перевод | пример | перевод примера (необязательно)",
             )
         return
 
