@@ -146,3 +146,24 @@ def item_prompt(item: dict) -> str:
     if item_type in ("word", "phrase"):
         return title
     return body or title
+
+
+def estimate_skill_level(current_level: str, recent_results: list[bool],
+                         min_samples: int = 10) -> tuple[str, float, int]:
+    """Conservatively adjust one CEFR step using recent objective answers.
+
+    Fewer than min_samples answers never change the level. Promotion requires
+    >= 80% accuracy; demotion requires < 50%. Confidence is based on sample size.
+    """
+    current = level_index(current_level)
+    results = [bool(value) for value in recent_results]
+    count = len(results)
+    if count < max(1, int(min_samples)):
+        return LEVELS[current], 0.0, count
+    accuracy = sum(results) / count
+    if accuracy >= 0.80 and current < len(LEVELS) - 1:
+        current += 1
+    elif accuracy < 0.50 and current > 0:
+        current -= 1
+    confidence = min(100.0, count * 5.0)
+    return LEVELS[current], round(confidence, 2), count
