@@ -20,3 +20,15 @@ jobs:
           python-version: "3.11"
       - name: Compile application modules
         run: python -m compileall -q db.py main.py web_admin.py vk_client.py tts_engine.py
+      - name: Check dashboard JavaScript syntax
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          html = Path("templates/index.html").read_text(encoding="utf-8")
+          scripts = re.findall(r"<script>(.*?)</script>", html, flags=re.S)
+          if not scripts:
+              raise SystemExit("No inline dashboard script found")
+          Path("/tmp/dashboard.js").write_text(scripts[-1], encoding="utf-8")
+          PY
+          node --check /tmp/dashboard.js
