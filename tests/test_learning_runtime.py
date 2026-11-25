@@ -13,11 +13,13 @@ class LearningRuntimeTests(unittest.TestCase):
             "correct_count": 2,
             "exam_mistakes": 1,
             "seen_cards": {7, "8", "bad"},
+            "awaiting_text_item_id": 7,
         })
         self.assertEqual(queue, [7, 8])
         self.assertEqual(state["mode"], "exam")
         self.assertEqual(state["total_answered"], 3)
         self.assertEqual(set(state["seen_item_ids"]), {7, 8})
+        self.assertEqual(state["awaiting_text_item_id"], 7)
 
     def test_restore_preserves_order_and_only_published_content(self):
         record = {
@@ -25,7 +27,7 @@ class LearningRuntimeTests(unittest.TestCase):
             "status": "paused",
             "session_type": "mixed",
             "queue": [3, 1, 2, 99],
-            "state": {"mode": "exam", "total_answered": 4, "seen_item_ids": [1]},
+            "state": {"mode": "exam", "total_answered": 4, "seen_item_ids": [1], "awaiting_text_item_id": 3},
         }
         items = [
             {"id": 1, "title": "one", "status": "published"},
@@ -39,6 +41,7 @@ class LearningRuntimeTests(unittest.TestCase):
         self.assertEqual(restored["total_answered"], 4)
         self.assertEqual(restored["seen_cards"], {1})
         self.assertEqual(restored["status"], "paused")
+        self.assertEqual(restored["awaiting_text_item_id"], 3)
 
     def test_restore_rejects_completed_session(self):
         with self.assertRaises(ValueError):
