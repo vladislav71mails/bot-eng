@@ -529,14 +529,26 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
     elif cb_data.startswith("audio:"):
         word_id = int(cb_data.split(":")[1])
         words = {w["id"]: w for w in db.get_all_words()}
+        session = SESSIONS.get(s_key)
         if word_id in words:
             try:
                 audio_path = tts.get_audio_path(words[word_id]["phrase"], word_id)
-                response = bot.send_voice(chat_id=chat_id, file_path=audio_path)
-                _vk_track_message(session, response)
             except Exception as e:
-                print(f"[VK] audio error: {e}")
-                bot.send_text(chat_id=chat_id, text="Не удалось сгенерировать озвучку.")
+                print(f"[VK] TTS generation failed for word {word_id}: {type(e).__name__}: {e}")
+                bot.send_text(chat_id=chat_id, text="Не удалось создать аудиофайл. Попробуйте ещё раз позже.")
+            else:
+                try:
+                    response = bot.send_voice(chat_id=chat_id, file_path=audio_path)
+                except Exception as e:
+                    print(f"[VK] sendVoice failed for word {word_id}: {type(e).__name__}: {e}")
+                    bot.send_text(chat_id=chat_id, text="Не удалось отправить озвучку. Попробуйте ещё раз.")
+                else:
+                    # Не считать успешную отправку ошибкой из-за необязательного учёта ID.
+                    try:
+                        if session is not None:
+                            _vk_track_message(session, response)
+                    except Exception as e:
+                        print(f"[VK] voice sent, but message tracking failed: {type(e).__name__}: {e}")
         bot.answer_callback_query(query_id=query_id, text="🔊")
 
     elif cb_data.startswith("ans:"):
