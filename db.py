@@ -249,6 +249,64 @@ def get_published_learning_items(item_type: str | None = None, level: str | None
 
 
 
+
+def get_all_published_learning_items(page_size: int = 500) -> list[dict]:
+    """Fetch the complete published catalogue in bounded pages."""
+    page_size = max(50, min(int(page_size), 1000))
+    rows = []
+    start = 0
+    while True:
+        batch = (
+            supabase.table("learning_items").select("*")
+            .eq("status", "published").order("id")
+            .range(start, start + page_size - 1).execute().data or []
+        )
+        rows.extend(batch)
+        if len(batch) < page_size:
+            break
+        start += page_size
+    return rows
+
+
+def start_persistent_learning_session(
+    user_id: str, platform: str, session_type: str, runtime_session: dict
+) -> dict:
+    """Abandon stale open sessions and persist a fresh runtime queue."""
+    from learning_runtime import serialize_session
+
+    if platform not in {"tg", "vk"}:
+        raise ValueError("Unsupported platform")
+    abandon_open_learning_sessions(user_id, platform)
+    queue_ids, state = serialize_session(runtime_session)
+    return create_learning_session(
+        user_id, platform, session_type, queue_ids, state=state
+    )
+
+
+def save_learning_session_snapshot(session: dict, status: str | None = None) -> dict:
+    """Persist the current queue and counters after each meaningful state change."""
+    from learning_runtime import serialize_session
+
+    session_id = session.get("session_id")
+    if not session_id:
+        raise ValueError("Runtime session has no persistent session_id")
+    queue_ids, state = serialize_session(session)
+    changes = {
+        "queue": queue_ids,
+        "state": state,
+        "answered_count": state["total_answered"],
+        "correct_count": state["correct_count"],
+        "current_item_id": queue_ids[0] if queue_ids else None,
+    }
+    if status is not None:
+        changes["status"] = status
+        if status in {"completed", "abandoned"}:
+            changes["ended_at"] = datetime.now(timezone.utc).isoformat()
+        elif status == "paused":
+            changes["paused_at"] = datetime.now(timezone.utc).isoformat()
+    return update_learning_session(int(session_id), **changes)
+
+
 def get_published_learning_items_by_ids(item_ids: list[int]) -> list[dict]:
     """Load a saved session queue without exposing draft or archived catalogue items."""
     clean_ids = []
