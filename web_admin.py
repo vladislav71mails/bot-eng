@@ -29,7 +29,9 @@ if os.getenv("WEB_HTTPS_ONLY", "false").lower() == "true":
     app.config["SESSION_COOKIE_SECURE"] = True
 
 password = os.getenv("WEB_ADMIN_PASSWORD", "")
-url, key = os.getenv("SUPABASE_URL", ""), os.getenv("SUPABASE_KEY", "")
+url = os.getenv("SUPABASE_URL", "")
+# Admin catalogue writes require a privileged server-side key; never expose it to the browser.
+key = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_KEY", "")
 db = create_client(url, key) if url and key else None
 FIELDS = ("phrase", "transcription", "translation", "example", "example_translation", "category")
 REQUIRED = ("phrase", "transcription", "translation", "example")
