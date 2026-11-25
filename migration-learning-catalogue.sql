@@ -18,6 +18,19 @@ CREATE TABLE IF NOT EXISTS public.learning_items (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE OR REPLACE FUNCTION public.set_learning_items_updated_at()
+RETURNS TRIGGER AS $
+BEGIN
+    NEW.updated_at = NOW();
+    RETURN NEW;
+END;
+$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS learning_items_updated_at_trigger ON public.learning_items;
+CREATE TRIGGER learning_items_updated_at_trigger
+    BEFORE UPDATE ON public.learning_items
+    FOR EACH ROW EXECUTE FUNCTION public.set_learning_items_updated_at();
+
 CREATE INDEX IF NOT EXISTS learning_items_status_level_idx
     ON public.learning_items (status, level, item_type);
 CREATE INDEX IF NOT EXISTS learning_items_category_idx
@@ -33,7 +46,7 @@ INSERT INTO public.learning_items (
     item_type, title, body, translation, example, example_translation,
     level, category, topic, status, content
 )
-SELECT
+SELECT DISTINCT ON (lower(btrim(w.phrase)))
     'word',
     w.phrase,
     COALESCE(w.transcription, ''),
@@ -50,7 +63,8 @@ WHERE NOT EXISTS (
     SELECT 1 FROM public.learning_items AS li
     WHERE li.item_type = 'word'
       AND lower(btrim(li.title)) = lower(btrim(w.phrase))
-);
+)
+ORDER BY lower(btrim(w.phrase)), w.id;
 
 COMMENT ON TABLE public.learning_items IS
     'Unified content catalogue for words, phrases, dialogues, listening and grammar. Draft content is not visible to learners.';
