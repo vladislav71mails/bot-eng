@@ -5,3 +5,4 @@ __pycache__/
 *.pyc
 .venv/
 audio_cache/
+ai_settings.json
