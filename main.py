@@ -382,11 +382,12 @@ async def tg_start(message: Message):
 async def tg_review_command(message: Message):
     user = db.get_or_create_user("tg", message.from_user.id)
     key = f"tg:{message.from_user.id}"
-    session = start_training(key, user["id"], "review")
+    session = _new_catalogue_session(user["id"], "tg", "word", "word")
     if not session:
-        await message.answer("Пока нет слов с историей изучения. Сначала пройдите несколько уроков.")
+        await message.answer("В каталоге пока нет опубликованных слов.")
         return
-    await tg_send_step(message.chat.id, message.from_user.id, key)
+    SESSIONS[key] = session
+    await _new_tg_show(message.chat.id, message.from_user.id, key)
 
 
 @dp.message(Command("reminder"))
@@ -532,20 +533,23 @@ async def tg_send_step(chat_id: int, tg_user_id: int, session_key: str):
 
 @dp.callback_query(F.data.startswith("mode:"))
 async def tg_mode_select(cb: CallbackQuery):
-    mode = cb.data.split(":")[1]
+    legacy_mode = cb.data.split(":")[1]
+    mode = "exam" if legacy_mode == "exam" else ("mixed" if legacy_mode == "sprint" else "word")
+    item_type = None if mode in ("exam", "mixed") else "word"
     user = db.get_or_create_user("tg", cb.from_user.id)
     s_key = f"tg:{cb.from_user.id}"
-    session = start_training(s_key, user["id"], mode)
-    if not session:
-        await cb.answer("В этом разделе пока нет слов!", show_alert=True)
-        return
-    await cb.answer()
-    # Удаляем сообщение с меню (чтобы не копилось)
     try:
-        await cb.message.delete()
-    except Exception:
-        pass
-    await tg_send_step(cb.message.chat.id, cb.from_user.id, s_key)
+        session = _new_catalogue_session(user["id"], "tg", mode, item_type)
+    except Exception as exc:
+        await cb.answer("Каталог недоступен", show_alert=True)
+        await cb.message.answer(f"Ошибка каталога: {exc}. Примени SQL-миграции.")
+        return
+    if not session:
+        await cb.answer("Нет опубликованных материалов", show_alert=True)
+        return
+    SESSIONS[s_key] = session
+    await cb.answer("Поехали!")
+    await _new_tg_show(cb.message.chat.id, cb.from_user.id, s_key)
 
 
 @dp.callback_query(F.data == "next_card")
@@ -930,17 +934,21 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
         return
 
     if cb_data.startswith("mode:"):
-        mode = cb_data.split(":")[1]
-        session = start_training(s_key, user["id"], mode)
-        if not session:
-            bot.answer_callback_query(
-                query_id=query_id,
-                text="В этом разделе пока нет слов!",
-                show_alert=True,
-            )
+        legacy_mode = cb_data.split(":")[1]
+        mode = "exam" if legacy_mode == "exam" else ("mixed" if legacy_mode == "sprint" else "word")
+        item_type = None if mode in ("exam", "mixed") else "word"
+        try:
+            session = _new_catalogue_session(user["id"], "vk", mode, item_type)
+        except Exception as exc:
+            bot.answer_callback_query(query_id=query_id, text="Каталог недоступен", show_alert=True)
+            bot.send_text(chat_id=chat_id, text=f"Ошибка каталога: {exc}. Примени SQL-миграции.")
             return
+        if not session:
+            bot.answer_callback_query(query_id=query_id, text="Нет опубликованных материалов", show_alert=True)
+            return
+        SESSIONS[s_key] = session
         bot.answer_callback_query(query_id=query_id, text="Поехали!")
-        vk_send_step(chat_id, s_key)
+        _new_vk_show(chat_id, s_key)
 
     elif cb_data == "next_card":
         bot.answer_callback_query(query_id=query_id, text="")
