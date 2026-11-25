@@ -34,6 +34,18 @@ class LessonEngineTests(unittest.TestCase):
         self.assertIn("понять", choices)
         self.assertEqual(len(choices), len({value.casefold() for value in choices}))
 
+    def test_due_and_mistake_items_are_prioritized(self):
+        items = [
+            {"id": 10, "item_type": "word", "title": "future", "translation": "будущее", "level": "A1", "status": "published"},
+            {"id": 11, "item_type": "word", "title": "due", "translation": "срок", "level": "A1", "status": "published"},
+        ]
+        progress = [
+            {"item_id": 10, "mastery_score": 80, "total_attempts": 5, "next_review": "2999-01-01T00:00:00+00:00"},
+            {"item_id": 11, "mastery_score": 10, "total_attempts": 2, "in_mistakes_pool": True, "next_review": "2000-01-01T00:00:00+00:00"},
+        ]
+        chosen = select_items(items, progress=progress, limit=1, rng=random.Random(5))
+        self.assertEqual(chosen[0]["id"], 11)
+
     def test_item_skill_and_prompt(self):
         self.assertEqual(skill_for_item(self.items[2]), "listening")
         self.assertEqual(item_prompt(self.items[2]), "Listen to the announcement")
