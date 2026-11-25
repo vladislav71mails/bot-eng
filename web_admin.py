@@ -350,6 +350,12 @@ def archive_learning_item(item_id):
 
 
 
+def normalize_phrase(value):
+    """Normalize a phrase for reliable duplicate detection."""
+    text = unicodedata.normalize("NFKC", str(value or ""))
+    text = text.casefold()
+    return re.sub(r"\s+", " ", text).strip()
+
 
 def normalize_learning_title(item_type, title):
     return (str(item_type or "").strip().casefold(), normalize_phrase(title))
@@ -433,10 +439,8 @@ def learning_item_template(item_type):
     item = {"item_type": item_type, "title": "Example title", "level": "A1", "status": "draft", "category": "general", "topic": "introductions", "body": "Learning content goes here", "translation": "Перевод", "example": "A natural example sentence.", "example_translation": "Перевод примера", "content": {}, "tags": []}
     if item_type == "dialogue": item["content"] = {"speakers": ["Alex", "Sam"], "lines": [{"speaker": "Alex", "text": "How's it going?"}, {"speaker": "Sam", "text": "Pretty good, thanks."}], "comprehension_questions": [{"question": "How does Sam feel?", "correct_answer": "Pretty good"}]}
     elif item_type == "listening": item["content"] = {"transcript": "A short original listening text.", "questions": [{"question": "What is the main idea?", "options": ["A", "B", "C"], "correct_answer": "A"}]}
-    elif item_type == "grammar": item["content"] = {"rule": "Explain the grammar point.", "structure": "Subject + verb", "common_mistakes": ["Example mistake"], "practice": [{"question": "Choose the correct form.", "options": ["is", "are"], "correct_answer": "is"}]}
-    else: item["content"] = {"part_of_speech": "noun" if item_type == "word" else "expression", "pronunciation": "", "register": "neutral", "collocations": [], "synonyms": [], "notes": ""}
-    payload = {"format": "english-learning-catalogue-v1", "items": [item]}
-    return Response(json.dumps(payload, ensure_ascii=False, indent=2), mimetype="application/json", headers={"Content-Disposition": "attachment; filename=template_" + item_type + ".json"})
+    elif item_type == "grammar": item["content"] = {"rule": "Explain the grammar point.", "structure": "Subject + verb", "common_mistakes": ["Example mistake"], "practice": [{"question": "Choose the correct form", "options": ["A", "B"], "correct_answer": "A"}]}
+    return Response(json.dumps(item, ensure_ascii=False, indent=2), mimetype="application/json", headers={"Content-Disposition": "attachment; filename=template_" + item_type + ".json"})
 
 @app.get("/api/dashboard/summary")
 @auth
