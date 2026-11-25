@@ -1,0 +1,44 @@
+{
+  "format": "english-learning-catalogue-v1",
+  "items": [
+    {
+      "item_type": "listening",
+      "title": "A quick change of plan",
+      "level": "A2",
+      "status": "draft",
+      "category": "everyday",
+      "topic": "making-plans",
+      "body": "Listen for the new time and place.",
+      "translation": "Понять новое время и место встречи.",
+      "example": "",
+      "example_translation": "",
+      "content": {
+        "transcript": "Hey, it's me. The café is packed, so let's meet outside the library at half past six instead. See you there!",
+        "questions": [
+          {
+            "question": "Where will they meet?",
+            "options": [
+              "At the café",
+              "Outside the library",
+              "At the station"
+            ],
+            "correct_answer": "Outside the library"
+          },
+          {
+            "question": "What time?",
+            "options": [
+              "Six",
+              "Half past six",
+              "Seven"
+            ],
+            "correct_answer": "Half past six"
+          }
+        ]
+      },
+      "tags": [
+        "listening",
+        "short-message"
+      ]
+    }
+  ]
+}
