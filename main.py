@@ -118,6 +118,154 @@ def start_training(session_key: str, user_id: str, mode: str) -> dict | None:
     return SESSIONS[session_key]
 
 
+
+# Unified catalogue is the primary learner experience.
+from lesson_engine import select_items, make_choices, skill_for_item
+from learning_runtime import restore_session, filter_exam_items
+
+def _new_catalogue_session(user_id, platform, mode, item_type=None, period="all"):
+    items = db.get_all_published_learning_items()
+    if item_type:
+        items = [x for x in items if x.get("item_type") == item_type]
+    if mode == "exam":
+        items = filter_exam_items(items, period)
+    if not items:
+        return None
+    if mode != "exam":
+        levels = db.get_user_skill_levels(user_id)
+        progress = db.get_user_item_progress(user_id, [int(x["id"]) for x in items])
+        items = select_items(items, levels, progress, 20 if mode == "mixed" else 12)
+    if not items:
+        return None
+    session = {"user_id":user_id,"platform":platform,"mode":mode,"queue":items,
+               "catalogue":db.get_all_published_learning_items(),"seen_cards":set(),
+               "total_answered":0,"correct_count":0,"exam_mistakes":0,"answer_options":[]}
+    record = db.start_persistent_learning_session(user_id, platform, mode, session)
+    session["session_id"] = record["id"]
+    return session
+
+def _new_catalogue_resume(user_id, platform):
+    record = db.get_resumable_learning_session(user_id, platform)
+    if not record: return None
+    session = restore_session(record, db.get_published_learning_items_by_ids(record.get("queue") or []))
+    if not session["queue"]:
+        db.update_learning_session(int(record["id"]), status="completed")
+        return None
+    session.update(user_id=user_id, platform=platform, catalogue=db.get_all_published_learning_items())
+    db.update_learning_session(int(record["id"]), status="active", paused_at=None)
+    return session
+
+def _new_catalogue_render(session):
+    item = session["queue"][0]
+    kind = item.get("item_type")
+    title = html_escape(str(item.get("title") or ""), quote=False)
+    body = html_escape(str(item.get("body") or ""), quote=False)
+    text = f"Материал {session['total_answered']+1} · {item.get('level','A1')} · {kind}\\n\\n"
+    text += (f"Как переводится: <b>{title}</b>?" if kind in ("word","phrase") else f"<b>{title}</b>\\n\\n{body}")
+    if item.get("translation"): text += f"\\n\\nПеревод: {html_escape(str(item['translation']),quote=False)}"
+    if item.get("example"): text += f"\\nПример: {html_escape(str(item['example']),quote=False)}"
+    content = item.get("content") if isinstance(item.get("content"),dict) else {}
+    choices = content.get("options") if isinstance(content.get("options"),list) else []
+    correct = str(content.get("correct_answer") or item.get("translation") or "")
+    if not choices and correct: choices = make_choices(item, session["catalogue"])
+    choices = list(dict.fromkeys(str(x) for x in choices if str(x).strip()))
+    if correct and correct not in choices: choices.append(correct)
+    random.shuffle(choices)
+    session["answer_options"] = choices
+    buttons = []
+    for i, value in enumerate(choices[:8]):
+        buttons.append((value[:55],f"catalogue:answer:{item['id']}:{i}"))
+    if not buttons: buttons.append(("Отметить как изученное ✓",f"catalogue:done:{item['id']}"))
+    buttons += [("⏸ Пауза","catalogue:pause"),("🏁 Завершить","catalogue:finish"),("↩️ Меню","catalogue:menu")]
+    return text, buttons
+
+def _new_catalogue_snapshot(session,status=None):
+    if session and session.get("session_id"): db.save_learning_session_snapshot(session,status)
+
+async def _new_tg_show(chat_id,user_id,key):
+    session=SESSIONS.get(key)
+    if not session or not session["queue"]:
+        if session: _new_catalogue_snapshot(session,"completed")
+        SESSIONS.pop(key,None)
+        text,kb=tg_main_menu(db.get_or_create_user("tg",user_id))
+        await tg_bot.send_message(chat_id,"🎉 Занятие завершено!\\n\\n"+text,reply_markup=kb,parse_mode="HTML")
+        return
+    text,buttons=_new_catalogue_render(session)
+    kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t,callback_data=c)] for t,c in buttons])
+    _new_catalogue_snapshot(session)
+    await tg_bot.send_message(chat_id,text,reply_markup=kb,parse_mode="HTML")
+
+def _new_vk_show(chat_id,key):
+    session=SESSIONS.get(key)
+    if not session or not session["queue"]:
+        if session: _new_catalogue_snapshot(session,"completed")
+        SESSIONS.pop(key,None)
+        vk_send_menu(chat_id,db.get_or_create_user("vk",chat_id),"🎉 Занятие завершено!\\n\\n")
+        return
+    text,buttons=_new_catalogue_render(session)
+    markup=[[{"text":t,"callbackData":c,"style":"base"}] for t,c in buttons]
+    _new_catalogue_snapshot(session)
+    vk_bot.send_text(chat_id=chat_id,text=text.replace("<b>","").replace("</b>",""),inline_keyboard_markup=json.dumps(markup,ensure_ascii=False))
+
+@dp.callback_query(F.data.startswith("learn:"))
+async def tg_new_learning_menu(cb: CallbackQuery):
+    action=cb.data.split(":",1)[1]; user=db.get_or_create_user("tg",cb.from_user.id); key=f"tg:{cb.from_user.id}"
+    await cb.answer()
+    if action=="exams":
+        kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t,callback_data="learn:exam:"+p)] for t,p in [("Сегодня","today"),("7 дней","week"),("14 дней","two_weeks"),("Весь каталог","all")]]+[[InlineKeyboardButton(text="↩️ Меню",callback_data="learn:menu")]])
+        await cb.message.answer("📝 Выбери экзамен по опубликованным материалам:",reply_markup=kb); return
+    if action=="menu":
+        text,kb=tg_main_menu(user); await cb.message.answer(text,reply_markup=kb,parse_mode="HTML"); return
+    if action=="resume":
+        session=_new_catalogue_resume(user["id"],"tg")
+        if not session: await cb.message.answer("Нет сохранённого занятия для продолжения."); return
+    elif action=="stats":
+        levels=db.get_user_skill_levels(user["id"]); names={"vocabulary":"Слова","phrases":"Фразы","grammar":"Грамматика","listening":"Аудирование","speaking":"Разговорная практика"}
+        rows=[f"{names.get(x['skill'],x['skill'])}: <b>{x['cefr_level']}</b> · уверенность {round(float(x.get('confidence') or 0))}%" for x in levels]
+        await cb.message.answer("📊 <b>Уровни навыков</b>\\n\\n"+("\\n".join(rows) if rows else "Пока нет данных — начни занятия."),parse_mode="HTML"); return
+    elif action=="talk":
+        if ai_tutor.get_settings()["enabled"]: AI_TUTOR_SESSIONS[key]=[]; await cb.message.answer("🗣 Диалог начат. Пиши по-английски; /stop_talk — выход.")
+        else: await cb.message.answer("Включи локального AI-собеседника в веб-панели.")
+        return
+    elif action in ("settings","reminders"):
+        await cb.message.answer("Напоминания: /reminder 19:00 Europe/Berlin · /reminder off. Уровни навыков определяются автоматически."); return
+    else:
+        mode="exam" if action.startswith("exam:") else action
+        period=action.split(":",1)[1] if action.startswith("exam:") else "all"
+        item_type=None if mode in ("mixed","exam") else mode
+        try: session=_new_catalogue_session(user["id"],"tg",mode,item_type,period)
+        except Exception as exc: await cb.message.answer(f"Ошибка каталога: {exc}. Примени миграции каталога и прогресса."); return
+        if not session: await cb.message.answer("Нет опубликованных материалов в этом разделе."); return
+    SESSIONS[key]=session
+    await _new_tg_show(cb.message.chat.id,cb.from_user.id,key)
+
+@dp.callback_query(F.data.startswith("catalogue:"))
+async def tg_new_catalogue_action(cb: CallbackQuery):
+    key=f"tg:{cb.from_user.id}"; session=SESSIONS.get(key)
+    if not session: await cb.answer("Нет активного занятия"); return
+    parts=cb.data.split(":"); action=parts[1]
+    if action=="pause":
+        _new_catalogue_snapshot(session,"paused"); SESSIONS.pop(key,None)
+        await cb.answer("Сохранено"); await cb.message.answer("⏸ На паузе. Продолжи через меню."); return
+    if action in ("finish","menu"):
+        _new_catalogue_snapshot(session,"completed" if action=="finish" else "abandoned"); SESSIONS.pop(key,None)
+        await cb.answer("Завершено"); text,kb=tg_main_menu(db.get_or_create_user("tg",cb.from_user.id)); await cb.message.answer(text,reply_markup=kb,parse_mode="HTML"); return
+    item=session["queue"][0]
+    try:
+        if int(parts[2])!=int(item["id"]): raise ValueError()
+        answer=session["answer_options"][int(parts[3])] if action=="answer" else "completed"
+    except (IndexError,ValueError):
+        await cb.answer("Ответ устарел"); return
+    content=item.get("content") if isinstance(item.get("content"),dict) else {}
+    expected=str(content.get("correct_answer") or item.get("translation") or "")
+    correct=(answer.casefold()==expected.casefold()) if action=="answer" else True
+    skill=skill_for_item(item)
+    db.record_learning_item_answer(session["user_id"],item["id"],skill,correct,answer,expected,session.get("session_id"))
+    db.refresh_user_skill_level(session["user_id"],skill)
+    session["queue"].pop(0); session["total_answered"]+=1; session["correct_count"]+=int(correct); session["exam_mistakes"]+=int(not correct); session["answer_options"]=[]
+    _new_catalogue_snapshot(session); await cb.answer("Верно" if correct else "Ответ записан",show_alert=not correct)
+    await _new_tg_show(cb.message.chat.id,cb.from_user.id,key)
+
 # ==========================================
 # 1. TELEGRAM HANDLERS (AIOGRAM 3)
 # ==========================================
@@ -126,37 +274,25 @@ dp = Dispatcher()
 
 
 def tg_main_menu(user: dict) -> tuple[str, InlineKeyboardMarkup]:
-    st = db.get_user_stats(user["id"])
     linked = db.is_linked(user)
-    link_block = (
-        "✅ Аккаунты Telegram и VK уже привязаны — прогресс общий.\n\n"
-        if linked
-        else (
-            "Привязать аккаунт из VK WorkSpace / VK Teams:\n"
-            "1. В боте VK нажмите «🔗 Код привязки» или напишите «код»\n"
-            "2. Здесь отправьте: <code>/link 1234</code> (вместо 1234 — ваш код)\n\n"
-        )
-    )
     text = (
-        f"📚 <b>Тренажёр английского</b>\n\n"
-        f"Выучено слов: <b>{st['learned']} / {st['total']}</b>\n"
-        f"В пуле ошибок: <b>{st['mistakes']}</b>\n"
-        f"Ожидают повторения: <b>{st['due']}</b> · новых: <b>{st['new']}</b>\n\n"
-        f"{link_block}"
-        f"Материалы добавляются через веб-панель.\n\n"
-        f"Напоминания: /reminder 19:00 Europe/Berlin · отключить: /reminder off"
+        "🇬🇧 <b>English Learning</b>\\n\\n"
+        "Единая программа по опубликованным материалам. Уровень и прогресс ведутся отдельно по каждому навыку.\\n"
+        + ("✅ Telegram и VK связаны — прогресс общий.\\n" if linked else "Связать VK: получи код в VK и отправь /link 1234.\\n")
+        + "Напоминания: /reminder · настройка: /reminder 19:00 Europe/Berlin"
     )
-    kb = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="🎯 Урок (5 слов)", callback_data="mode:sprint")],
-            [InlineKeyboardButton(text="⚠️ Мои ошибки", callback_data="mode:mistakes")],
-            [InlineKeyboardButton(text="📝 Экзамен (20 слов, макс. 2 ошибки)", callback_data="mode:exam")],
-            [InlineKeyboardButton(text="🔥 Топ сложных слов", callback_data="mode:hardest")],
-            [InlineKeyboardButton(text="🔁 Повторить старые слова", callback_data="mode:review")],
-        ]
-    )
-    return text, kb
-
+    rows = [
+        [InlineKeyboardButton(text="📚 Смешанное занятие", callback_data="learn:mixed")],
+        [InlineKeyboardButton(text="🔤 Слова", callback_data="learn:word"), InlineKeyboardButton(text="💬 Фразы", callback_data="learn:phrase")],
+        [InlineKeyboardButton(text="🎧 Аудирование", callback_data="learn:listening"), InlineKeyboardButton(text="🗣 Диалоги", callback_data="learn:dialogue")],
+        [InlineKeyboardButton(text="📖 Грамматика", callback_data="learn:grammar")],
+        [InlineKeyboardButton(text="📝 Экзамены", callback_data="learn:exams")],
+        [InlineKeyboardButton(text="📊 Статистика", callback_data="learn:stats")],
+        [InlineKeyboardButton(text="🗨 Разговорная практика", callback_data="learn:talk")],
+        [InlineKeyboardButton(text="🔔 Уведомления", callback_data="learn:reminders"), InlineKeyboardButton(text="⚙️ Настройки", callback_data="learn:settings")],
+        [InlineKeyboardButton(text="▶️ Продолжить занятие", callback_data="learn:resume")],
+    ]
+    return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
 async def _tg_delete_last(session: dict | None, chat_id: int):
     """Удаляет предыдущее сообщение бота, если оно есть."""
@@ -439,37 +575,24 @@ vk_bot = VkWorkspaceBot(
 
 
 def vk_send_menu(chat_id: str, user: dict, prefix: str = ""):
-    st = db.get_user_stats(user["id"])
-    linked = db.is_linked(user)
-    link_line = (
-        "✅ Telegram и VK уже привязаны — прогресс общий.\n"
-        if linked
-        else "Привязка к Telegram: кнопка «🔗 Код привязки» или напишите «код».\n"
-    )
     text = (
-        f"{prefix}"
-        f"📚 Тренажёр английского\n\n"
-        f"Выучено слов: {st['learned']} / {st['total']}\n"
-        f"В пуле ошибок: {st['mistakes']}\n"
-        f"Ожидают повторения: {st['due']} · новых: {st['new']}\n\n"
-        f"{link_line}"
-        f"Материалы добавляются через веб-панель. Разговорная практика: напишите «диалог».\n\n"
-        f"Напоминания: напоминание 19:00 Europe/Berlin · отключить: напоминание выкл"
+        f"{prefix}🇬🇧 English Learning\\n\\n"
+        "Единая программа по опубликованным материалам. Прогресс и уровень отслеживаются отдельно по каждому навыку.\\n"
+        "Напоминания: напоминание 19:00 Europe/Berlin · отключить: напоминание выкл"
     )
     markup = [
-        [{"text": "🎯 Урок (5 слов)", "callbackData": "mode:sprint", "style": "primary"}],
-        [{"text": "⚠️ Мои ошибки", "callbackData": "mode:mistakes", "style": "attention"}],
-        [{"text": "📝 Экзамен (20 слов)", "callbackData": "mode:exam", "style": "base"}],
-        [{"text": "🔥 Топ сложных слов", "callbackData": "mode:hardest", "style": "base"}],
-        [{"text": "🔁 Повторить старые слова", "callbackData": "mode:review", "style": "base"}],
-        [{"text": "🔗 Код привязки к TG", "callbackData": "link:gen", "style": "base"}],
+        [{"text":"📚 Смешанное занятие","callbackData":"learn:mixed","style":"primary"}],
+        [{"text":"🔤 Слова","callbackData":"learn:word"},{"text":"💬 Фразы","callbackData":"learn:phrase"}],
+        [{"text":"🎧 Аудирование","callbackData":"learn:listening"},{"text":"🗣 Диалоги","callbackData":"learn:dialogue"}],
+        [{"text":"📖 Грамматика","callbackData":"learn:grammar"}],
+        [{"text":"📝 Экзамены","callbackData":"learn:exams"}],
+        [{"text":"📊 Статистика","callbackData":"learn:stats"}],
+        [{"text":"🗨 Разговорная практика","callbackData":"learn:talk"}],
+        [{"text":"🔔 Уведомления","callbackData":"learn:reminders"},{"text":"⚙️ Настройки","callbackData":"learn:settings"}],
+        [{"text":"▶️ Продолжить","callbackData":"learn:resume"},{"text":"🔗 Код привязки к TG","callbackData":"link:gen"}],
     ]
     try:
-        vk_bot.send_text(
-            chat_id=chat_id,
-            text=text,
-            inline_keyboard_markup=json.dumps(markup, ensure_ascii=False),
-        )
+        vk_bot.send_text(chat_id=chat_id, text=text, inline_keyboard_markup=json.dumps(markup, ensure_ascii=False))
     except Exception as e:
         print(f"[VK] send_menu error: {e}")
 
@@ -625,6 +748,58 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
     print(f"[VK] button from {chat_id}: {cb_data}")
     s_key = f"vk:{chat_id}"
     user = db.get_or_create_user("vk", chat_id)
+
+    if cb_data.startswith("learn:"):
+        action=cb_data.split(":",1)[1]
+        if action=="exams":
+            bot.answer_callback_query(query_id=query_id,text="Выбери экзамен")
+            rows=[[{"text":t,"callbackData":"learn:exam:"+p}] for t,p in [("Сегодня","today"),("7 дней","week"),("14 дней","two_weeks"),("Весь каталог","all")]]
+            bot.send_text(chat_id=chat_id,text="📝 Экзамены:",inline_keyboard_markup=json.dumps(rows,ensure_ascii=False)); return
+        if action=="menu":
+            bot.answer_callback_query(query_id=query_id,text="Меню"); vk_send_menu(chat_id,user); return
+        if action=="resume":
+            session=_new_catalogue_resume(user["id"],"vk")
+            if not session: bot.answer_callback_query(query_id=query_id,text="Нет сохранённого занятия",show_alert=True); return
+        elif action=="stats":
+            levels=db.get_user_skill_levels(user["id"]); body="\\n".join(f"{x['skill']}: {x['cefr_level']} ({round(float(x.get('confidence') or 0))}%)" for x in levels) or "Пока нет данных."
+            bot.answer_callback_query(query_id=query_id,text="Статистика"); bot.send_text(chat_id=chat_id,text="📊 Уровни навыков\\n"+body); return
+        elif action=="talk":
+            if ai_tutor.get_settings()["enabled"]: AI_TUTOR_SESSIONS[f"vk:{chat_id}"]=[]; bot.send_text(chat_id=chat_id,text="Диалог начат. Пиши по-английски; выход: стоп диалог.")
+            else: bot.send_text(chat_id=chat_id,text="Включи AI-собеседника в веб-панели.")
+            bot.answer_callback_query(query_id=query_id,text="Готово"); return
+        elif action in ("settings","reminders"):
+            bot.answer_callback_query(query_id=query_id,text="Настройки"); bot.send_text(chat_id=chat_id,text="Напоминания: напоминание 19:00 Europe/Berlin или напоминание выкл."); return
+        else:
+            mode="exam" if action.startswith("exam:") else action
+            period=action.split(":",1)[1] if action.startswith("exam:") else "all"
+            item_type=None if mode in ("mixed","exam") else mode
+            try: session=_new_catalogue_session(user["id"],"vk",mode,item_type,period)
+            except Exception as exc:
+                bot.answer_callback_query(query_id=query_id,text="Ошибка каталога",show_alert=True); bot.send_text(chat_id=chat_id,text=f"Ошибка: {exc}. Примени миграции каталога и прогресса."); return
+            if not session: bot.answer_callback_query(query_id=query_id,text="Нет опубликованных материалов",show_alert=True); return
+        SESSIONS[s_key]=session; bot.answer_callback_query(query_id=query_id,text="Начинаем"); _new_vk_show(chat_id,s_key); return
+    if cb_data.startswith("catalogue:"):
+        parts=cb_data.split(":"); session=SESSIONS.get(s_key)
+        if not session: bot.answer_callback_query(query_id=query_id,text="Нет занятия",show_alert=True); return
+        action=parts[1]
+        if action=="pause":
+            _new_catalogue_snapshot(session,"paused"); SESSIONS.pop(s_key,None); bot.answer_callback_query(query_id=query_id,text="Сохранено"); bot.send_text(chat_id=chat_id,text="⏸ Занятие на паузе. Нажми «Продолжить»."); return
+        if action in ("finish","menu"):
+            _new_catalogue_snapshot(session,"completed" if action=="finish" else "abandoned"); SESSIONS.pop(s_key,None); bot.answer_callback_query(query_id=query_id,text="Завершено"); vk_send_menu(chat_id,user); return
+        item=session["queue"][0]
+        try:
+            if int(parts[2])!=int(item["id"]): raise ValueError()
+            answer=session["answer_options"][int(parts[3])] if action=="answer" else "completed"
+        except (IndexError,ValueError):
+            bot.answer_callback_query(query_id=query_id,text="Ответ устарел"); return
+        content=item.get("content") if isinstance(item.get("content"),dict) else {}
+        expected=str(content.get("correct_answer") or item.get("translation") or "")
+        correct=answer.casefold()==expected.casefold() if action=="answer" else True
+        skill=skill_for_item(item)
+        db.record_learning_item_answer(session["user_id"],item["id"],skill,correct,answer,expected,session.get("session_id"))
+        db.refresh_user_skill_level(session["user_id"],skill)
+        session["queue"].pop(0); session["total_answered"]+=1; session["correct_count"]+=int(correct); session["exam_mistakes"]+=int(not correct); session["answer_options"]=[]
+        _new_catalogue_snapshot(session); bot.answer_callback_query(query_id=query_id,text="Ответ записан"); _new_vk_show(chat_id,s_key); return
 
     if cb_data == "link:gen":
         code = db.generate_vk_link_code(chat_id)
