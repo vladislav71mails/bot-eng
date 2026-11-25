@@ -249,10 +249,6 @@ async def tg_link_account(message: Message):
     await message.answer(f"✅ {msg}\n\n{text}", reply_markup=kb, parse_mode="HTML")
 
 
-@dp.message(F.text.contains("|"))
-async def tg_reject_chat_word(message: Message):
-    await message.answer("Добавление слов через чат отключено. Все учебные материалы добавляются только через веб-панель.")
-
 
 @dp.message(Command("talk"))
 async def tg_talk_start(message: Message):
@@ -273,6 +269,8 @@ async def tg_talk_stop(message: Message):
 async def tg_ai_chat_message(message: Message):
     history = AI_TUTOR_SESSIONS.get(f"tg:{message.from_user.id}")
     if history is None:
+        if "|" in (message.text or ""):
+            await message.answer("Добавление слов через чат отключено. Все учебные материалы добавляются только через веб-панель.")
         return
     history.append({"role": "user", "content": (message.text or "")[:4000]})
     try:
