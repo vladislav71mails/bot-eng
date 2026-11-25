@@ -377,17 +377,53 @@ def bulk_learning_items():
     payload = request.get_json(silent=True) or {}
     ids = payload.get("ids")
     status = str(payload.get("status") or "").strip().lower()
-    if not isinstance(ids, list) or not ids or len(ids) > 2000:
-        return jsonify(error="Выберите от 1 до 2000 материалов"), 400
     if status not in LEARNING_STATUSES:
         return jsonify(error="Некорректный статус"), 400
     try:
+        if payload.get("all_matching") is True:
+            filters = payload.get("filters") or {}
+            if not isinstance(filters, dict):
+                return jsonify(error="Некорректные фильтры"), 400
+            item_type = str(filters.get("type") or "").strip().lower()
+            if item_type not in LEARNING_TYPES:
+                return jsonify(error="Для массовой публикации укажи тип раздела"), 400
+            query = db.table("learning_items").select("id").eq("item_type", item_type)
+            filter_status = str(filters.get("status") or "").strip().lower()
+            level = str(filters.get("level") or "").strip().upper()
+            category = str(filters.get("category") or "").strip()
+            course_id = str(filters.get("course_id") or "").strip()
+            if filter_status:
+                if filter_status not in LEARNING_STATUSES: return jsonify(error="Некорректный фильтр статуса"), 400
+                query = query.eq("status", filter_status)
+            if level:
+                if level not in LEARNING_LEVELS: return jsonify(error="Некорректный фильтр уровня"), 400
+                query = query.eq("level", level)
+            if category: query = query.eq("category", category)
+            if course_id:
+                query = query.eq("course_id", int(course_id))
+            matching_ids = []
+            offset = 0
+            while True:
+                batch = query.order("id").range(offset, offset + 999).execute().data or []
+                matching_ids.extend(int(row["id"]) for row in batch)
+                if len(batch) < 1000: break
+                offset += 1000
+                if offset >= 20000: raise ValueError("Слишком много материалов: лимит 20 000 за одну операцию")
+            if not matching_ids:
+                return jsonify(updated=0, status=status)
+            updated_count = 0
+            for offset in range(0, len(matching_ids), 500):
+                result = db.table("learning_items").update({"status": status}).in_("id", matching_ids[offset:offset + 500]).execute()
+                updated_count += len(result.data or [])
+            return jsonify(updated=updated_count, status=status)
+        if not isinstance(ids, list) or not ids or len(ids) > 2000:
+            return jsonify(error="Выберите от 1 до 2000 материалов"), 400
         clean_ids = list(dict.fromkeys(int(value) for value in ids))
         if any(value <= 0 for value in clean_ids): raise ValueError()
+        result = db.table("learning_items").update({"status": status}).in_("id", clean_ids).execute()
+        return jsonify(updated=len(result.data or []), status=status)
     except (TypeError, ValueError):
-        return jsonify(error="Некорректный список ID"), 400
-    result = db.table("learning_items").update({"status": status}).in_("id", clean_ids).execute()
-    return jsonify(updated=len(result.data or []), status=status)
+        return jsonify(error="Некорректный список ID или фильтры"), 400
 
 @app.get("/api/learning-items/template/<item_type>")
 @auth
