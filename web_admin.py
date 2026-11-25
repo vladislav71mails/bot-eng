@@ -379,6 +379,144 @@ def update_ai_settings():
     return jsonify(saved)
 
 
+LEARNING_TYPES = {"word", "phrase", "dialogue", "listening", "grammar"}
+LEARNING_LEVELS = {"A1", "A2", "B1", "B2", "C1", "C2"}
+LEARNING_STATUSES = {"draft", "published", "archived"}
+LEARNING_LIMITS = {
+    "title": 200, "body": 4000, "translation": 2000,
+    "example": 4000, "example_translation": 4000,
+    "category": 80, "topic": 120, "audio_url": 1000,
+}
+
+
+def validate_learning_item(raw):
+    if not isinstance(raw, dict):
+        return None, "Материал должен быть JSON-объектом"
+    row = {}
+    for field, maximum in LEARNING_LIMITS.items():
+        value = str(raw.get(field) or "").strip()
+        if len(value) > maximum:
+            return None, f"Поле {field} превышает лимит {maximum} символов"
+        row[field] = value
+    row["item_type"] = str(raw.get("item_type") or "word").strip().lower()
+    row["level"] = str(raw.get("level") or "A1").strip().upper()
+    row["status"] = str(raw.get("status") or "draft").strip().lower()
+    row["category"] = row["category"] or "general"
+    row["content"] = raw.get("content") if isinstance(raw.get("content"), dict) else {}
+    raw_tags = raw.get("tags", [])
+    if not isinstance(raw_tags, list) or len(raw_tags) > 30:
+        return None, "Теги должны быть массивом не более чем из 30 элементов"
+    tags = []
+    for tag in raw_tags:
+        value = str(tag).strip()
+        if value and len(value) <= 40 and value.casefold() not in {x.casefold() for x in tags}:
+            tags.append(value)
+    row["tags"] = tags
+    if not row["title"]:
+        return None, "Название материала обязательно"
+    if row["item_type"] not in LEARNING_TYPES:
+        return None, "Неизвестный тип материала"
+    if row["level"] not in LEARNING_LEVELS:
+        return None, "Уровень должен быть от A1 до C2"
+    if row["status"] not in LEARNING_STATUSES:
+        return None, "Неизвестный статус публикации"
+    if not isinstance(row["content"], dict) or len(json.dumps(row["content"], ensure_ascii=False)) > 20000:
+        return None, "Дополнительные данные должны быть JSON-объектом до 20 КБ"
+    if row["audio_url"]:
+        from urllib.parse import urlparse
+        parsed = urlparse(row["audio_url"])
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return None, "Ссылка на аудио должна начинаться с http:// или https://"
+    return row, None
+
+
+@app.get("/api/learning-items")
+@auth
+def learning_items():
+    error = ready()
+    if error:
+        return error
+    try:
+        page = max(1, int(request.args.get("page", "1")))
+        per_page = min(100, max(10, int(request.args.get("per_page", "25"))))
+    except ValueError:
+        return jsonify(error="Некорректные параметры страницы"), 400
+    item_type = request.args.get("type", "").strip().lower()
+    status = request.args.get("status", "").strip().lower()
+    search = re.sub(r"[^\w\s'-]", " ", request.args.get("q", "").strip(), flags=re.UNICODE)[:80].strip()
+    query = db.table("learning_items").select("*", count="exact").order("updated_at", desc=True)
+    if item_type:
+        if item_type not in LEARNING_TYPES:
+            return jsonify(error="Неизвестный тип материала"), 400
+        query = query.eq("item_type", item_type)
+    if status:
+        if status not in LEARNING_STATUSES:
+            return jsonify(error="Неизвестный статус"), 400
+        query = query.eq("status", status)
+    if search:
+        pattern = f"%{search}%"
+        query = query.or_(f"title.ilike.{pattern},body.ilike.{pattern},translation.ilike.{pattern},category.ilike.{pattern},topic.ilike.{pattern}")
+    start = (page - 1) * per_page
+    result = query.range(start, start + per_page - 1).execute()
+    total = result.count or 0
+    return jsonify(data=result.data or [], total=total, page=page, per_page=per_page,
+                   pages=max(1, (total + per_page - 1) // per_page))
+
+
+@app.post("/api/learning-items")
+@auth
+def create_learning_item():
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    row, issue = validate_learning_item(request.get_json(silent=True))
+    if issue:
+        return jsonify(error=issue), 400
+    try:
+        result = db.table("learning_items").insert(row).execute()
+        return jsonify(result.data[0]), 201
+    except Exception:
+        app.logger.exception("Could not create learning item")
+        return jsonify(error="Не удалось создать материал. Проверь, нет ли такого названия и типа."), 409
+
+
+@app.put("/api/learning-items/<int:item_id>")
+@auth
+def update_learning_item(item_id):
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    row, issue = validate_learning_item(request.get_json(silent=True))
+    if issue:
+        return jsonify(error=issue), 400
+    try:
+        result = db.table("learning_items").update(row).eq("id", item_id).execute()
+        if not result.data:
+            return jsonify(error="Материал не найден"), 404
+        return jsonify(result.data[0])
+    except Exception:
+        app.logger.exception("Could not update learning item")
+        return jsonify(error="Не удалось сохранить материал. Возможно, уже существует запись с таким названием и типом."), 409
+
+
+@app.delete("/api/learning-items/<int:item_id>")
+@auth
+def archive_learning_item(item_id):
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    result = db.table("learning_items").update({"status": "archived"}).eq("id", item_id).execute()
+    if not result.data:
+        return jsonify(error="Материал не найден"), 404
+    return jsonify(ok=True, item=result.data[0])
+
+
 if __name__ == "__main__":
     if not password:
         print("Set WEB_ADMIN_PASSWORD in .env first")
