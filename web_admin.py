@@ -412,6 +412,16 @@ def validate_learning_item(raw):
         if value and len(value) <= 40 and value.casefold() not in {x.casefold() for x in tags}:
             tags.append(value)
     row["tags"] = tags
+    raw_course_id = raw.get("course_id")
+    if raw_course_id in (None, ""):
+        row["course_id"] = None
+    else:
+        try:
+            row["course_id"] = int(raw_course_id)
+            if row["course_id"] <= 0:
+                raise ValueError()
+        except (TypeError, ValueError):
+            return None, "Некорректный ID курса"
     if not row["title"]:
         return None, "Название материала обязательно"
     if row["item_type"] not in LEARNING_TYPES:
@@ -428,6 +438,77 @@ def validate_learning_item(raw):
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
             return None, "Ссылка на аудио должна начинаться с http:// или https://"
     return row, None
+
+
+@app.get("/api/courses")
+@auth
+def learning_courses():
+    error = ready()
+    if error:
+        return error
+    rows = db.table("learning_courses").select("*").order("title").execute().data or []
+    return jsonify(rows)
+
+
+@app.post("/api/courses")
+@auth
+def create_learning_course():
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    raw = request.get_json(silent=True) or {}
+    title = str(raw.get("title") or "").strip()
+    description = str(raw.get("description") or "").strip()
+    level = str(raw.get("level") or "A1").upper()
+    status = str(raw.get("status") or "draft").lower()
+    category_id = raw.get("category_id")
+    if not title or len(title) > 200 or len(description) > 4000:
+        return jsonify(error="Название курса обязательно (до 200 символов), описание — до 4000"), 400
+    if level not in LEARNING_LEVELS or status not in LEARNING_STATUSES:
+        return jsonify(error="Некорректный уровень или статус курса"), 400
+    try:
+        category_id = int(category_id) if category_id not in (None, "") else None
+    except (TypeError, ValueError):
+        return jsonify(error="Некорректная категория курса"), 400
+    row = {"title": title, "description": description, "level": level, "status": status, "category_id": category_id}
+    try:
+        result = db.table("learning_courses").insert(row).execute()
+        return jsonify(result.data[0]), 201
+    except Exception:
+        app.logger.exception("Could not create learning course")
+        return jsonify(error="Не удалось создать курс. Проверь название и категорию."), 409
+
+
+@app.get("/api/learning-categories")
+@auth
+def learning_categories():
+    error = ready()
+    if error:
+        return error
+    rows = db.table("learning_categories").select("*").order("name").execute().data or []
+    return jsonify(rows)
+
+
+@app.post("/api/learning-categories")
+@auth
+def create_learning_category():
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    raw = request.get_json(silent=True) or {}
+    name = str(raw.get("name") or "").strip()
+    description = str(raw.get("description") or "").strip()
+    if not name or len(name) > 80 or len(description) > 1000:
+        return jsonify(error="Название категории обязательно (до 80 символов)"), 400
+    try:
+        result = db.table("learning_categories").insert({"name": name, "description": description}).execute()
+        return jsonify(result.data[0]), 201
+    except Exception:
+        return jsonify(error="Такая категория уже существует или не может быть создана"), 409
 
 
 @app.get("/api/learning-items")
