@@ -184,13 +184,9 @@ async def tg_reminder_command(message: Message):
         when = user.get("study_reminder_time", "19:00")
         zone = user.get("study_reminder_timezone", "Europe/Berlin")
         await message.answer(
-            f"Ежедневные напоминания: {'включены' if enabled else 'выключены'}.
-"
-            f"Время: {when} ({zone}).
-
-"
-            "Настроить: /reminder 19:00 Europe/Berlin
-"
+            f"Ежедневные напоминания: {'включены' if enabled else 'выключены'}.\n"
+            f"Время: {when} ({zone}).\n\n"
+            "Настроить: /reminder 19:00 Europe/Berlin\n"
             "Отключить: /reminder off"
         )
         return
@@ -204,7 +200,7 @@ async def tg_reminder_command(message: Message):
     zone = parts[2] if len(parts) == 3 else user.get("study_reminder_timezone", "Europe/Berlin")
     try:
         db.set_study_reminder(user["id"], True, parts[1], zone)
-    except (ValueError, Exception) as exc:
+    except Exception as exc:
         await message.answer(f"Не удалось сохранить настройки: {exc}")
         return
     await message.answer(f"🔔 Напоминания включены: ежедневно в {parts[1]} ({zone}).")
