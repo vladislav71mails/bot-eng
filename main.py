@@ -119,10 +119,12 @@ def tg_main_menu(user: dict) -> tuple[str, InlineKeyboardMarkup]:
     text = (
         f"📚 <b>Тренажёр английского</b>\n\n"
         f"Выучено слов: <b>{st['learned']} / {st['total']}</b>\n"
-        f"В пуле ошибок: <b>{st['mistakes']}</b>\n\n"
+        f"В пуле ошибок: <b>{st['mistakes']}</b>\n"
+        f"Ожидают повторения: <b>{st['due']}</b> · новых: <b>{st['new']}</b>\n\n"
         f"{link_block}"
         f"Добавить новое слово:\n"
-        f"<code>слово | произношение | перевод | пример</code>"
+        f"<code>слово | произношение | перевод | пример</code>\n\n"
+        f"Напоминания: /reminder 19:00 Europe/Berlin · отключить: /reminder off"
     )
     kb = InlineKeyboardMarkup(
         inline_keyboard=[
@@ -397,9 +399,11 @@ def vk_send_menu(chat_id: str, user: dict, prefix: str = ""):
         f"{prefix}"
         f"📚 Тренажёр английского\n\n"
         f"Выучено слов: {st['learned']} / {st['total']}\n"
-        f"В пуле ошибок: {st['mistakes']}\n\n"
+        f"В пуле ошибок: {st['mistakes']}\n"
+        f"Ожидают повторения: {st['due']} · новых: {st['new']}\n\n"
         f"{link_line}"
-        f"Добавить слово:\nслово | произношение | перевод | пример"
+        f"Добавить слово:\nслово | произношение | перевод | пример\n\n"
+        f"Напоминания: напоминание 19:00 Europe/Berlin · отключить: напоминание выкл"
     )
     markup = [
         [{"text": "🎯 Урок (5 слов)", "callbackData": "mode:sprint", "style": "primary"}],
@@ -700,7 +704,7 @@ async def study_reminder_loop():
                             delivered = True
                         except Exception as exc:
                             print(f"[Reminder] Telegram delivery failed for user {user['id']}: {exc}")
-                    if user.get("vk_id"):
+                    if not delivered and user.get("vk_id"):
                         try:
                             vk_bot.send_text(chat_id=str(user["vk_id"]), text=due_text)
                             delivered = True
