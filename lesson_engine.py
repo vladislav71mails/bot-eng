@@ -55,8 +55,14 @@ def select_items(items: list[dict], skill_levels: list[dict] | dict | None = Non
         levels = {row.get("skill"): row for row in (skill_levels or [])}
 
     progress_by_id = {int(row["item_id"]): row for row in (progress or []) if row.get("item_id") is not None}
+    published = [dict(item) for item in (items or []) if item.get("status") == "published"]
+    if session_type == "exam":
+        # Exams intentionally cover the complete published catalogue, regardless of adaptive level.
+        rng.shuffle(published)
+        return published[:limit]
+
     pools = defaultdict(list)
-    for item in items or []:
+    for item in published:
         if item.get("status") != "published":
             continue
         skill = skill_for_item(item)
@@ -96,12 +102,6 @@ def select_items(items: list[dict], skill_levels: list[dict] | dict | None = Non
     selected = []
     seen = set()
     available = [skill for skill in BALANCED_SKILLS if pools.get(skill)]
-    if session_type == "exam":
-        # Exam samples across all available published content, not only due items.
-        flat = [row for pool in pools.values() for row in pool]
-        rng.shuffle(flat)
-        return flat[:limit]
-
     # Round-robin gives every available skill a place before any skill dominates.
     while len(selected) < limit and available:
         remaining = []
