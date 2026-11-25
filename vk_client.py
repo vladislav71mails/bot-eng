@@ -52,6 +52,15 @@ class VkWorkspaceBot:
                 files={"file": f},
             )
 
+    def send_voice(self, chat_id: str, file_path: str):
+        """Send OGG/OPUS audio as a VK Teams voice message, not a file attachment."""
+        with open(file_path, "rb") as f:
+            return self._post(
+                "messages/sendVoice",
+                data={"chatId": chat_id},
+                files={"file": f},
+            )
+
     def answer_callback_query(self, query_id: str, text: str = "", show_alert: bool = False):
         return self._get(
             "messages/answerCallbackQuery",
