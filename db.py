@@ -238,6 +238,161 @@ def record_answer(user_id: str, word_id: int, is_correct: bool):
         }).eq("id", row["id"]).execute()
 
 
+def get_published_learning_items(item_type: str | None = None, level: str | None = None, limit: int = 100) -> list[dict]:
+    """Return only published content from the new administrator-managed catalogue."""
+    query = supabase.table("learning_items").select("*").eq("status", "published").order("id")
+    if item_type:
+        query = query.eq("item_type", item_type)
+    if level:
+        query = query.eq("level", level.upper())
+    return query.limit(max(1, min(int(limit), 500))).execute().data or []
+
+
+def get_user_item_progress(user_id: str, item_ids: list[int] | None = None) -> list[dict]:
+    query = supabase.table("user_item_progress").select("*").eq("user_id", user_id)
+    if item_ids is not None:
+        if not item_ids:
+            return []
+        query = query.in_("item_id", [int(item_id) for item_id in item_ids])
+    return query.execute().data or []
+
+
+def record_learning_item_answer(
+    user_id: str,
+    item_id: int,
+    skill: str,
+    is_correct: bool,
+    response_text: str = "",
+    expected_text: str = "",
+    session_id: int | None = None,
+    response_time_ms: int | None = None,
+    metadata: dict | None = None,
+) -> dict:
+    """Append an answer event and update spaced-repetition mastery for one catalogue item."""
+    allowed_skills = {"vocabulary", "phrases", "grammar", "listening", "speaking"}
+    if skill not in allowed_skills:
+        raise ValueError("Unknown learning skill")
+    now = datetime.now(timezone.utc)
+    rows = (
+        supabase.table("user_item_progress").select("*")
+        .eq("user_id", user_id).eq("item_id", int(item_id)).execute().data or []
+    )
+    previous = rows[0] if rows else {}
+    old_streak = int(previous.get("correct_streak") or 0)
+    old_mistakes = int(previous.get("mistakes_count") or 0)
+    old_attempts = int(previous.get("total_attempts") or 0)
+    old_correct = int(previous.get("correct_answers") or 0)
+    old_mastery = int(previous.get("mastery_score") or 0)
+
+    if is_correct:
+        streak = old_streak + 1
+        mistakes = old_mistakes
+        in_pool = bool(previous.get("in_mistakes_pool")) and streak < 3
+        interval_hours = (12, 24, 72, 168, 336, 720)[min(streak - 1, 5)]
+        mastery = min(100, old_mastery + (8 if old_attempts else 12))
+    else:
+        streak = 0
+        mistakes = old_mistakes + 1
+        in_pool = True
+        interval_hours = 10 / 60
+        mastery = max(0, old_mastery - 15)
+
+    progress = {
+        "user_id": user_id,
+        "item_id": int(item_id),
+        "correct_streak": streak,
+        "mistakes_count": mistakes,
+        "mastery_score": mastery,
+        "in_mistakes_pool": in_pool,
+        "total_attempts": old_attempts + 1,
+        "correct_answers": old_correct + (1 if is_correct else 0),
+        "next_review": (now + timedelta(hours=interval_hours)).isoformat(),
+        "last_review_at": now.isoformat(),
+        "updated_at": now.isoformat(),
+    }
+    supabase.table("answer_events").insert({
+        "user_id": user_id,
+        "item_id": int(item_id),
+        "session_id": session_id,
+        "skill": skill,
+        "is_correct": bool(is_correct),
+        "response_text": str(response_text or "")[:4000],
+        "expected_text": str(expected_text or "")[:4000],
+        "response_time_ms": response_time_ms,
+        "metadata": metadata if isinstance(metadata, dict) else {},
+    }).execute()
+    saved = supabase.table("user_item_progress").upsert(
+        progress, on_conflict="user_id,item_id"
+    ).execute().data
+    return saved[0] if saved else progress
+
+
+def create_learning_session(
+    user_id: str,
+    platform: str,
+    session_type: str,
+    item_ids: list[int],
+    state: dict | None = None,
+) -> dict:
+    if platform not in {"tg", "vk"}:
+        raise ValueError("Unsupported platform")
+    clean_ids = [int(item_id) for item_id in item_ids[:500]]
+    result = supabase.table("learning_sessions").insert({
+        "user_id": user_id,
+        "platform": platform,
+        "session_type": str(session_type or "mixed")[:40],
+        "status": "active",
+        "queue": clean_ids,
+        "state": state if isinstance(state, dict) else {},
+        "items_total": len(clean_ids),
+    }).execute()
+    return result.data[0]
+
+
+def update_learning_session(session_id: int, **changes) -> dict:
+    allowed = {
+        "status", "current_item_id", "queue", "state",
+        "answered_count", "correct_count", "paused_at", "ended_at",
+    }
+    payload = {key: value for key, value in changes.items() if key in allowed}
+    if not payload:
+        raise ValueError("No supported session fields supplied")
+    if "status" in payload and payload["status"] not in {"active", "paused", "completed", "abandoned"}:
+        raise ValueError("Invalid session status")
+    payload["updated_at"] = datetime.now(timezone.utc).isoformat()
+    result = supabase.table("learning_sessions").update(payload).eq("id", int(session_id)).execute()
+    if not result.data:
+        raise ValueError("Learning session not found")
+    return result.data[0]
+
+
+def get_user_skill_levels(user_id: str) -> list[dict]:
+    return (
+        supabase.table("user_skill_levels").select("*")
+        .eq("user_id", user_id).execute().data or []
+    )
+
+
+def save_user_skill_level(user_id: str, skill: str, cefr_level: str, confidence: float, sample_count: int) -> dict:
+    if skill not in {"vocabulary", "phrases", "grammar", "listening", "speaking"}:
+        raise ValueError("Unknown learning skill")
+    if cefr_level not in {"A1", "A2", "B1", "B2", "C1", "C2"}:
+        raise ValueError("Unknown CEFR level")
+    confidence = max(0.0, min(100.0, float(confidence)))
+    payload = {
+        "user_id": user_id,
+        "skill": skill,
+        "cefr_level": cefr_level,
+        "confidence": confidence,
+        "sample_count": max(0, int(sample_count)),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    result = supabase.table("user_skill_levels").upsert(
+        payload, on_conflict="user_id,skill"
+    ).execute().data
+    return result[0] if result else payload
+
+
 def add_new_word(phrase: str, transcription: str, translation: str, example: str, example_translation: str = ""):
     supabase.table("words").insert({
         "phrase": phrase.strip(),
