@@ -54,6 +54,20 @@ Required fields: `phrase`, `transcription`, `translation`, `example`. Optional f
 
 Keep the panel bound to `127.0.0.1`; do not expose it publicly without HTTPS and additional security controls. Supabase credentials remain server-side.
 
+## Optional local AI conversation tutor (LM Studio Bionic)
+
+The bot can use LM Studio Bionic as an optional English conversation tutor. The bot and Bionic should run on the same PC. Bionic exposes an OpenAI-compatible local API; in Bionic, enable the Local Server / Local API server and note its address and port. The default configured address is `http://127.0.0.1:1234/v1`, but use the exact address shown by your Bionic installation.
+
+1. Start Bionic and load a local language model.
+2. Enable its Local Server / Local API server.
+3. Open the local admin panel and use the **AI-собеседник · Bionic** section.
+4. Enter the exact model identifier shown by Bionic, keep the URL local (localhost / 127.0.0.1), and enable the module.
+5. If Bionic's local server requires an API token, put it in the real `.env` file as `BIONIC_API_KEY=...` and restart the bot. Never commit the token.
+6. In Telegram, start a practice session with `/talk`; finish with `/stop_talk`.
+
+AI conversation is opt-in and disabled by default. The current tutor session is held in bot memory and is not written to the official learning catalogue or database. If Bionic is stopped, normal lessons continue to work. The local AI settings are stored in the ignored `ai_settings.json` file on the PC. The settings API only accepts loopback URLs; do not expose the admin panel publicly.
+
+
 ## Smart review and daily reminders
 
 The exam mode now uses a fixed set of up to 20 questions; wrong answers count toward the two-error limit but do not silently add extra questions. The bot prioritizes words whose `next_review` time has arrived, then new words. When the learner has caught up on new material, it brings back previously studied words, starting with the least recently reviewed. The dedicated **🔁 Повторить старые слова** mode (or Telegram `/review`) practices words with existing progress only.
