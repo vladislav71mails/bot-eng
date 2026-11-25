@@ -518,6 +518,42 @@ def update_learning_session(session_id: int, **changes) -> dict:
     return result.data[0]
 
 
+
+def create_exam_attempt(user_id: str, session_id: int, period: str, total_questions: int) -> dict:
+    if period not in {"today", "week", "two_weeks", "all"}:
+        raise ValueError("Invalid exam period")
+    result = supabase.table("exam_attempts").insert({
+        "user_id": user_id,
+        "session_id": int(session_id),
+        "period": period,
+        "total_questions": max(0, int(total_questions)),
+    }).execute()
+    return result.data[0]
+
+
+def complete_exam_attempt(session_id: int, correct_answers: int, mistakes: int) -> dict | None:
+    rows = (
+        supabase.table("exam_attempts").select("*")
+        .eq("session_id", int(session_id)).is_("completed_at", "null")
+        .order("started_at", desc=True).limit(1).execute().data or []
+    )
+    if not rows:
+        return None
+    row = rows[0]
+    now = datetime.now(timezone.utc).isoformat()
+    correct_answers = max(0, int(correct_answers))
+    mistakes = max(0, int(mistakes))
+    total = int(row.get("total_questions") or 0)
+    passed = mistakes <= 2
+    result = supabase.table("exam_attempts").update({
+        "correct_answers": correct_answers,
+        "mistakes": mistakes,
+        "passed": passed,
+        "completed_at": now,
+    }).eq("id", row["id"]).execute().data
+    return result[0] if result else None
+
+
 def get_user_skill_levels(user_id: str) -> list[dict]:
     return (
         supabase.table("user_skill_levels").select("*")
