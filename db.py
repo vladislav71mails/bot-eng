@@ -279,6 +279,12 @@ def get_all_published_learning_items(page_size: int = 500) -> list[dict]:
 
 
 def get_user_study_timezone(user_id: str) -> str:
+    settings = (
+        supabase.table("user_settings").select("timezone")
+        .eq("user_id", user_id).limit(1).execute().data or []
+    )
+    if settings and settings[0].get("timezone"):
+        return str(settings[0]["timezone"])
     rows = (
         supabase.table("users").select("study_reminder_timezone")
         .eq("id", user_id).limit(1).execute().data or []
@@ -686,6 +692,14 @@ def set_study_reminder(user_id: str, enabled: bool, reminder_time: str = "19:00"
             "study_reminder_timezone": timezone_name,
         })
     result = supabase.table("users").update(payload).eq("id", user_id).execute()
+    settings_payload = {
+        "user_id": user_id,
+        "timezone": timezone_name if enabled else get_user_study_timezone(user_id),
+        "notifications_enabled": bool(enabled),
+    }
+    if enabled:
+        settings_payload["notification_time"] = reminder_time
+    supabase.table("user_settings").upsert(settings_payload, on_conflict="user_id").execute()
     return result.data[0] if result.data else payload
 
 
