@@ -356,6 +356,29 @@ def delete(wid):
     return jsonify(ok=True)
 
 
+@app.get('/api/ai/settings')
+@auth
+def get_ai_settings():
+    import ai_tutor
+    return jsonify(ai_tutor.get_settings())
+
+
+@app.post('/api/ai/settings')
+@auth
+def update_ai_settings():
+    if not csrf():
+        return jsonify(error='CSRF check failed'), 403
+    import ai_tutor
+    try:
+        saved = ai_tutor.save_settings(request.get_json(silent=True) or {})
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    except OSError:
+        app.logger.exception('Could not save AI settings')
+        return jsonify(error='Не удалось сохранить локальные настройки AI'), 500
+    return jsonify(saved)
+
+
 if __name__ == "__main__":
     if not password:
         print("Set WEB_ADMIN_PASSWORD in .env first")
