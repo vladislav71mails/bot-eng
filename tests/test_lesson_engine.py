@@ -1,7 +1,7 @@
 import random
 import unittest
 
-from lesson_engine import item_prompt, make_choices, select_items, skill_for_item
+from lesson_engine import estimate_skill_level, item_prompt, make_choices, select_items, skill_for_item
 
 
 class LessonEngineTests(unittest.TestCase):
@@ -45,6 +45,22 @@ class LessonEngineTests(unittest.TestCase):
         ]
         chosen = select_items(items, progress=progress, limit=1, rng=random.Random(5))
         self.assertEqual(chosen[0]["id"], 11)
+
+    def test_adaptive_level_requires_enough_evidence(self):
+        level, confidence, count = estimate_skill_level("A1", [True] * 5)
+        self.assertEqual(level, "A1")
+        self.assertEqual(confidence, 0.0)
+        self.assertEqual(count, 5)
+
+    def test_adaptive_level_promotes_after_strong_results(self):
+        level, confidence, count = estimate_skill_level("B1", [True] * 9 + [False])
+        self.assertEqual(level, "B2")
+        self.assertEqual(confidence, 50.0)
+        self.assertEqual(count, 10)
+
+    def test_adaptive_level_demotes_after_weak_results(self):
+        level, _, _ = estimate_skill_level("B1", [True] * 4 + [False] * 6)
+        self.assertEqual(level, "A2")
 
     def test_item_skill_and_prompt(self):
         self.assertEqual(skill_for_item(self.items[2]), "listening")
