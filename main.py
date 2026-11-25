@@ -50,7 +50,10 @@ def _new_catalogue_session(user_id, platform, mode, item_type=None, period="all"
         items = [item for item in items if int(item["id"]) in recent_ids]
     if not items:
         return None
-    if mode != "exam":
+    if mode == "exam":
+        random.shuffle(items)
+        items = items[:20]
+    else:
         levels = db.get_user_skill_levels(user_id)
         progress = db.get_user_item_progress(user_id, [int(x["id"]) for x in items])
         items = select_items(items, levels, progress, 20 if mode == "mixed" else 12)
