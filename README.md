@@ -54,6 +54,15 @@ Required fields: `phrase`, `transcription`, `translation`, `example`. Optional f
 
 Keep the panel bound to `127.0.0.1`; do not expose it publicly without HTTPS and additional security controls. Supabase credentials remain server-side.
 
+## Unified learning content catalogue
+
+The admin panel now has a separate **Единый каталог учебных материалов** for content prepared by the administrator. Supported item types: `word`, `phrase`, `dialogue`, `listening`, and `grammar`. Each item has a CEFR level (A1–C2), category, topic, publication status, optional audio URL, tags, and a JSON field for type-specific structured data.
+
+Before using the new catalogue, make a Supabase backup and run `migration-learning-catalogue.sql` once in the Supabase SQL Editor. This additive migration creates `learning_items`, adds indexes and an update timestamp trigger, and copies existing vocabulary rows into the catalogue as published word items. It does not delete or rewrite `words`, `user_progress`, users, or account links. Existing words are initially labelled A1 as a temporary import default; review and adjust their levels in the panel before relying on them for level-based lessons.
+
+The web panel supports creating, editing, searching, filtering by type, publishing, saving drafts, and archiving learning items. Archiving is a soft status change; it does not physically delete the row. Only published materials should be made available to learner-facing lesson selection in the next bot integration stage. The current legacy word lessons continue to use the original `words` table until that integration is implemented.
+
+
 ## Optional local AI conversation tutor (LM Studio Bionic)
 
 The bot can use LM Studio Bionic as an optional English conversation tutor. The bot and Bionic should run on the same PC. Bionic exposes an OpenAI-compatible local API; in Bionic, enable the Local Server / Local API server and note its address and port. The default configured address is `http://127.0.0.1:1234/v1`, but use the exact address shown by your Bionic installation.
