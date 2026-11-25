@@ -554,6 +554,39 @@ def complete_exam_attempt(session_id: int, correct_answers: int, mistakes: int) 
     return result[0] if result else None
 
 
+
+def get_learning_statistics(user_id: str) -> dict:
+    events = (
+        supabase.table("answer_events").select("skill,is_correct,created_at")
+        .eq("user_id", user_id).order("created_at", desc=True).limit(5000).execute().data or []
+    )
+    progress = (
+        supabase.table("user_item_progress").select("mastery_score,in_mistakes_pool,next_review")
+        .eq("user_id", user_id).execute().data or []
+    )
+    exams = (
+        supabase.table("exam_attempts").select("*").eq("user_id", user_id)
+        .not_.is_("completed_at", "null").order("completed_at", desc=True)
+        .limit(10).execute().data or []
+    )
+    correct = sum(1 for row in events if row.get("is_correct"))
+    skills = {}
+    for row in events:
+        skill = row.get("skill") or "other"
+        entry = skills.setdefault(skill, {"attempts": 0, "correct": 0})
+        entry["attempts"] += 1
+        entry["correct"] += int(bool(row.get("is_correct")))
+    return {
+        "attempts": len(events),
+        "correct": correct,
+        "accuracy": round(correct * 100 / len(events), 1) if events else 0.0,
+        "mastered_items": sum(1 for row in progress if int(row.get("mastery_score") or 0) >= 80),
+        "mistakes_items": sum(1 for row in progress if row.get("in_mistakes_pool")),
+        "skills": skills,
+        "exams": exams,
+    }
+
+
 def get_user_skill_levels(user_id: str) -> list[dict]:
     return (
         supabase.table("user_skill_levels").select("*")
