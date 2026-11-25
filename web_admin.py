@@ -391,6 +391,12 @@ LEARNING_LIMITS = {
 }
 
 
+def normalize_course_level(value, default="A2"):
+    """Accept a CEFR level or a range such as A2-B1; use its first level."""
+    match = re.search(r"(?<![A-Z0-9])(A1|A2|B1|B2|C1|C2)(?![A-Z0-9])", str(value or "").upper())
+    return match.group(1) if match else default
+
+
 def validate_learning_item(raw):
     if not isinstance(raw, dict):
         return None, "Материал должен быть JSON-объектом"
@@ -712,11 +718,10 @@ def preview_learning_import():
             if not isinstance(course, dict) or not str(course.get("title") or "").strip():
                 invalid.append({"index": 0, "error": "Метаданные курса должны содержать title"})
             else:
+                raw_course_level = course.get("recommended_level") or course.get("level") or "A2"
                 course_info = {"title": str(course.get("title")).strip()[:200],
                                "description": str(course.get("description") or "")[:4000],
-                               "level": str(course.get("recommended_level") or course.get("level") or "A2").upper()}
-                if course_info["level"] not in LEARNING_LEVELS:
-                    invalid.append({"index": 0, "error": "Некорректный уровень курса"})
+                               "level": normalize_course_level(raw_course_level)}
         return jsonify(received=len(records), accepted=len(accepted), duplicates=duplicates,
                        invalid=invalid, skipped=len(duplicates)+len(invalid), course=course_info)
     except Exception:
@@ -779,9 +784,7 @@ def import_learning_items():
             if found:
                 new_id = found[0]["id"]
             else:
-                level = str(course_record.get("level") or "A1").upper()
-                if level not in LEARNING_LEVELS:
-                    level = "A1"
+                level = normalize_course_level(course_record.get("level"), "A1")
                 category_id = category_id_map.get(course_record.get("category_id"))
                 created = db.table("learning_courses").insert({
                     "title": title, "description": str(course_record.get("description") or "")[:4000],
@@ -799,9 +802,7 @@ def import_learning_items():
             if matches:
                 course_id = matches[0]["id"]
             else:
-                level = str(course.get("recommended_level") or course.get("level") or "A2").upper()
-                if level not in LEARNING_LEVELS:
-                    level = "A2"
+                level = normalize_course_level(course.get("recommended_level") or course.get("level"), "A2")
                 created = db.table("learning_courses").insert({
                     "title": title, "description": str(course.get("description") or "")[:4000],
                     "level": level, "status": "draft", "category_id": None
