@@ -80,33 +80,66 @@ def _new_catalogue_resume(user_id, platform):
 def _new_catalogue_render(session):
     item = session["queue"][0]
     kind = item.get("item_type")
+    content = item.get("content") if isinstance(item.get("content"), dict) else {}
     title = html_escape(str(item.get("title") or ""), quote=False)
     body = html_escape(str(item.get("body") or ""), quote=False)
-    text = f"Материал {session['total_answered']+1} · {item.get('level','A1')} · {kind}\n\n"
-    text += (f"Как переводится: <b>{title}</b>?" if kind in ("word","phrase") else f"<b>{title}</b>\n\n{body}")
-    content = item.get("content") if isinstance(item.get("content"),dict) else {}
-    question = str(content.get("question") or content.get("prompt") or "").strip()
-    if question: text += f"\n\n❓ {html_escape(question,quote=False)}"
-    if item.get("translation"): text += f"\n\nПеревод: {html_escape(str(item['translation']),quote=False)}"
-    if item.get("example"): text += f"\nПример: {html_escape(str(item['example']),quote=False)}"
-    if item.get("audio_url"): text += f"\n🎧 Аудио: {html_escape(str(item['audio_url']),quote=False)}"
-    choices = content.get("options") if isinstance(content.get("options"),list) else []
-    correct = str(content.get("correct_answer") or item.get("translation") or "")
-    if not choices and correct: choices = make_choices(item, session["catalogue"])
-    choices = list(dict.fromkeys(str(x) for x in choices if str(x).strip()))
-    if correct and correct not in choices: choices.append(correct)
-    if len(choices) < 2: choices = []
+    text = f"Материал {session['total_answered'] + 1} · {item.get('level', 'A1')} · {kind}\n\n"
+
+    questions = []
+    if kind == "dialogue":
+        text += f"<b>{title}</b>\n"
+        lines = content.get("lines") if isinstance(content.get("lines"), list) else []
+        for line in lines[:30]:
+            if isinstance(line, dict):
+                speaker = html_escape(str(line.get("speaker") or ""), quote=False)
+                utterance = html_escape(str(line.get("text") or ""), quote=False)
+                text += f"\n<b>{speaker}:</b> {utterance}"
+        questions = content.get("comprehension_questions") or content.get("questions") or []
+    elif kind == "listening":
+        text += f"<b>{title}</b>\n\n{body or 'Прослушай материал и ответь на вопрос.'}"
+        if item.get("audio_url"):
+            text += f"\n\n🎧 <a href=\"{html_escape(str(item['audio_url']), quote=True)}\">Открыть аудио</a>"
+        else:
+            transcript = str(content.get("transcript") or "").strip()
+            if transcript:
+                text += "\n\n<b>Текст для чтения (аудио не прикреплено):</b>\n" + html_escape(transcript, quote=False)
+        questions = content.get("questions") or content.get("comprehension_questions") or []
+    elif kind == "grammar":
+        text += f"<b>{title}</b>\n\n{body}"
+        rule = str(content.get("rule") or "").strip()
+        if rule and rule not in body:
+            text += "\n\n" + html_escape(rule, quote=False)
+        questions = content.get("practice") or content.get("questions") or []
+    else:
+        text += f"Как переводится: <b>{title}</b>?"
+        if body:
+            text += f"\n\n{body}"
+        if item.get("example"):
+            text += f"\n\nПример: {html_escape(str(item['example']), quote=False)}"
+
+    question = questions[0] if questions and isinstance(questions[0], dict) else {}
+    prompt = str(question.get("question") or content.get("question") or content.get("prompt") or "").strip()
+    if prompt:
+        text += f"\n\n❓ {html_escape(prompt, quote=False)}"
+    expected = str(question.get("correct_answer") or content.get("correct_answer") or item.get("translation") or "").strip()
+    choices = question.get("options") if isinstance(question.get("options"), list) else content.get("options")
+    if not isinstance(choices, list) or not choices:
+        choices = make_choices(item, session.get("catalogue") or [item])
+    choices = list(dict.fromkeys(str(value).strip() for value in (choices or []) if str(value).strip()))
+    if expected and expected not in choices:
+        choices.append(expected)
+    if len(choices) < 2:
+        choices = []
     random.shuffle(choices)
     session["answer_options"] = choices
-    buttons = []
-    for i, value in enumerate(choices[:8]):
-        buttons.append((value[:55],f"catalogue:answer:{item['id']}:{i}"))
+    session["current_expected_answer"] = expected
+    buttons = [(value[:55], f"catalogue:answer:{item['id']}:{i}") for i, value in enumerate(choices[:8])]
     if not buttons:
-        if correct:
-            buttons.append(("✍️ Ответить сообщением",f"catalogue:write:{item['id']}"))
+        if expected:
+            buttons.append(("✍️ Ответить сообщением", f"catalogue:write:{item['id']}"))
         else:
-            buttons.append(("Отметить как изученное ✓",f"catalogue:done:{item['id']}"))
-    buttons += [("⏸ Пауза","catalogue:pause"),("🏁 Завершить","catalogue:finish"),("↩️ Меню","catalogue:menu")]
+            buttons.append(("Отметить как изученное ✓", f"catalogue:done:{item['id']}"))
+    buttons += [("⏸ Пауза", "catalogue:pause"), ("🏁 Завершить", "catalogue:finish"), ("↩️ Меню", "catalogue:menu")]
     return text, buttons
 
 def _new_catalogue_snapshot(session,status=None):
@@ -227,7 +260,7 @@ async def tg_new_catalogue_action(cb: CallbackQuery):
     except (IndexError,ValueError):
         await cb.answer("Ответ устарел"); return
     content=item.get("content") if isinstance(item.get("content"),dict) else {}
-    expected=str(content.get("correct_answer") or item.get("translation") or "")
+    expected=str(study_session.get("current_expected_answer") or content.get("correct_answer") or item.get("translation") or "")
     correct=(answer.casefold()==expected.casefold()) if action=="answer" else True
     skill=skill_for_item(item)
     db.record_learning_item_answer(session["user_id"],item["id"],skill,correct,answer,expected,session.get("session_id"))
@@ -380,12 +413,12 @@ async def tg_ai_chat_message(message: Message):
         item=study_session["queue"][0]
         answer=(message.text or "").strip()[:4000]
         content=item.get("content") if isinstance(item.get("content"),dict) else {}
-        expected=str(content.get("correct_answer") or item.get("translation") or "").strip()
+        expected=str(study_session.get("current_expected_answer") or content.get("correct_answer") or item.get("translation") or "").strip()
         correct=bool(expected) and answer.casefold()==expected.casefold()
         skill=skill_for_item(item)
         db.record_learning_item_answer(study_session["user_id"],item["id"],skill,correct,answer,expected,study_session.get("session_id"))
         db.refresh_user_skill_level(study_session["user_id"],skill)
-        study_session["queue"].pop(0); study_session["total_answered"]+=1; study_session["correct_count"]+=int(correct); study_session["exam_mistakes"]+=int(not correct); study_session["awaiting_text_item_id"]=None
+        study_session["queue"].pop(0); study_session["total_answered"]+=1; study_session["correct_count"]+=int(correct); study_session["exam_mistakes"]+=int(not correct); study_session["awaiting_text_item_id"]=None; study_session["current_expected_answer"]=""
         _new_catalogue_snapshot(study_session)
         await message.answer("✅ Ответ принят." if correct else f"❌ Ответ записан. Ожидалось: {expected or 'проверь материал и пример'}.")
         await _new_tg_show(message.chat.id,message.from_user.id,study_key)
@@ -490,7 +523,7 @@ def vk_message_cb(bot: VkWorkspaceBot, chat_id: str, text: str):
     if study_session and study_session.get("awaiting_text_item_id") and study_session.get("queue"):
         item=study_session["queue"][0]
         content=item.get("content") if isinstance(item.get("content"),dict) else {}
-        expected=str(content.get("correct_answer") or item.get("translation") or "").strip()
+        expected=str(session.get("current_expected_answer") or content.get("correct_answer") or item.get("translation") or "").strip()
         correct=bool(expected) and clean_text.casefold()==expected.casefold()
         skill=skill_for_item(item)
         db.record_learning_item_answer(study_session["user_id"],item["id"],skill,correct,clean_text[:4000],expected,study_session.get("session_id"))
