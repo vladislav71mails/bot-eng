@@ -141,8 +141,7 @@ def tg_main_menu(user: dict) -> tuple[str, InlineKeyboardMarkup]:
         f"В пуле ошибок: <b>{st['mistakes']}</b>\n"
         f"Ожидают повторения: <b>{st['due']}</b> · новых: <b>{st['new']}</b>\n\n"
         f"{link_block}"
-        f"Добавить новое слово:\n"
-        f"<code>слово | произношение | перевод | пример</code>\n\n"
+        f"Материалы добавляются через веб-панель.\n\n"
         f"Напоминания: /reminder 19:00 Europe/Berlin · отключить: /reminder off"
     )
     kb = InlineKeyboardMarkup(
@@ -249,19 +248,8 @@ async def tg_link_account(message: Message):
 
 
 @dp.message(F.text.contains("|"))
-async def tg_add_word(message: Message):
-    parts = [p.strip() for p in message.text.split("|")]
-    if len(parts) not in (4, 5):
-        await message.answer(
-            "Формат: <code>слово | произношение | перевод | пример | перевод примера (необязательно)</code>",
-            parse_mode="HTML",
-        )
-        return
-    try:
-        db.add_new_word(*parts[:4], example_translation=parts[4] if len(parts) == 5 else '')
-        await message.answer(f"✅ Добавлено: <b>{html_escape(parts[0], quote=False)}</b> — {html_escape(parts[2], quote=False)}", parse_mode="HTML")
-    except Exception as e:
-        await message.answer(f"Ошибка добавления (возможно, слово уже есть): {e}")
+async def tg_reject_chat_word(message: Message):
+    await message.answer("Добавление слов через чат отключено. Все учебные материалы добавляются только через веб-панель.")
 
 
 async def tg_send_step(chat_id: int, tg_user_id: int, session_key: str):
