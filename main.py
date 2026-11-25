@@ -710,86 +710,8 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
         bot.answer_callback_query(query_id=query_id, text="Поехали!")
         _new_vk_show(chat_id, s_key)
 
-    elif cb_data == "next_card":
-        bot.answer_callback_query(query_id=query_id, text="")
-        vk_send_step(chat_id, s_key)
-
-    elif cb_data.startswith("audio:"):
-        word_id = int(cb_data.split(":")[1])
-        words = {w["id"]: w for w in db.get_all_words()}
-        session = SESSIONS.get(s_key)
-        if word_id in words:
-            try:
-                audio_path = tts.get_audio_path(words[word_id]["phrase"], word_id)
-            except Exception as e:
-                print(f"[VK] TTS generation failed for word {word_id}: {type(e).__name__}: {e}")
-                bot.send_text(chat_id=chat_id, text="Не удалось создать аудиофайл. Попробуйте ещё раз позже.")
-            else:
-                try:
-                    response = bot.send_voice(chat_id=chat_id, file_path=audio_path)
-                except Exception as e:
-                    print(f"[VK] sendVoice failed for word {word_id}: {type(e).__name__}: {e}")
-                    bot.send_text(chat_id=chat_id, text="Не удалось отправить озвучку. Попробуйте ещё раз.")
-                else:
-                    # Не считать успешную отправку ошибкой из-за необязательного учёта ID.
-                    try:
-                        if session is not None:
-                            _vk_track_message(session, response)
-                    except Exception as e:
-                        print(f"[VK] voice sent, but message tracking failed: {type(e).__name__}: {e}")
-        bot.answer_callback_query(query_id=query_id, text="🔊")
-
-    elif cb_data.startswith("ans:"):
-        parts = cb_data.split(":")
-        if len(parts) != 3:
-            bot.answer_callback_query(query_id=query_id, text="Ошибка данных")
-            return
-        try:
-            word_id, option_index = int(parts[1]), int(parts[2])
-        except ValueError:
-            bot.answer_callback_query(query_id=query_id, text="Ошибка данных")
-            return
-        session = SESSIONS.get(s_key)
-        if not session or not session["queue"]:
-            bot.answer_callback_query(query_id=query_id, text="Напишите /start для меню")
-            return
-        current_word = session["queue"][0]
-        options = session.get("answer_options") or []
-        if word_id != current_word["id"] or not (0 <= option_index < len(options)):
-            bot.answer_callback_query(query_id=query_id, text="Этот вопрос уже устарел")
-            return
-        is_right = options[option_index] == current_word["translation"]
-        session["answer_options"] = []
-        session["queue"].pop(0)
-        session["total_answered"] += 1
-        db.record_answer(session["user_id"], word_id, is_right)
-
-        if is_right:
-            bot.answer_callback_query(query_id=query_id, text="✅ Верно!")
-            response = bot.send_text(
-                chat_id=chat_id,
-                text=f"✅ Верно!\n🇬🇧 {current_word['phrase']} — {current_word['translation']}",
-            )
-            _vk_track_message(session, response)
-        else:
-            bot.answer_callback_query(query_id=query_id, text="❌ Ошибка!", show_alert=True)
-            response = bot.send_text(
-                chat_id=chat_id,
-                text=(
-                    f"❌ Ошибка! Добавлено в работу над ошибками.\n"
-                    f"🇬🇧 {current_word['phrase']} — {current_word['translation']}\n"
-                    f"🎬 {current_word['example']}"
-                ),
-            )
-            _vk_track_message(session, response)
-            if session["mode"] == "exam":
-                session["exam_mistakes"] += 1
-            else:
-                session["queue"].append(current_word)
-
-
-        time.sleep(0.5)
-        vk_send_step(chat_id, s_key)
+    else:
+        bot.answer_callback_query(query_id=query_id, text="Неизвестная команда. Открой меню через /start")
 
 
 def run_vk_bot():
