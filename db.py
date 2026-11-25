@@ -116,14 +116,20 @@ def get_all_words() -> list[dict]:
 
 def get_user_stats(user_id: str) -> dict:
     all_words = get_all_words()
-    prog = supabase.table("user_progress").select("*").eq("user_id", user_id).execute().data
-
-    learned = sum(1 for p in prog if p["correct_streak"] >= 3)
-    mistakes = sum(1 for p in prog if p["in_mistakes_pool"])
+    prog = supabase.table("user_progress").select("*").eq("user_id", user_id).execute().data or []
+    now = datetime.now(timezone.utc)
+    learned = sum(1 for p in prog if p.get("correct_streak", 0) >= 3)
+    mistakes = sum(1 for p in prog if p.get("in_mistakes_pool"))
+    due = sum(
+        1 for p in prog
+        if p.get("next_review") and _progress_datetime(p["next_review"]) <= now
+    )
     return {
         "total": len(all_words),
         "learned": learned,
-        "mistakes": mistakes
+        "mistakes": mistakes,
+        "due": due,
+        "new": max(0, len(all_words) - len(prog)),
     }
 
 
