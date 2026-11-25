@@ -174,6 +174,7 @@ def _new_catalogue_render(session):
     if question: text += f"\n\n❓ {html_escape(question,quote=False)}"
     if item.get("translation"): text += f"\n\nПеревод: {html_escape(str(item['translation']),quote=False)}"
     if item.get("example"): text += f"\nПример: {html_escape(str(item['example']),quote=False)}"
+    if item.get("audio_url"): text += f"\n🎧 Аудио: {html_escape(str(item['audio_url']),quote=False)}"
     choices = content.get("options") if isinstance(content.get("options"),list) else []
     correct = str(content.get("correct_answer") or item.get("translation") or "")
     if not choices and correct: choices = make_choices(item, session["catalogue"])
@@ -184,7 +185,11 @@ def _new_catalogue_render(session):
     buttons = []
     for i, value in enumerate(choices[:8]):
         buttons.append((value[:55],f"catalogue:answer:{item['id']}:{i}"))
-    if not buttons: buttons.append(("Отметить как изученное ✓",f"catalogue:done:{item['id']}"))
+    if not buttons:
+        if question and correct:
+            buttons.append(("✍️ Ответить сообщением",f"catalogue:write:{item['id']}"))
+        else:
+            buttons.append(("Отметить как изученное ✓",f"catalogue:done:{item['id']}"))
     buttons += [("⏸ Пауза","catalogue:pause"),("🏁 Завершить","catalogue:finish"),("↩️ Меню","catalogue:menu")]
     return text, buttons
 
@@ -278,6 +283,13 @@ async def tg_new_catalogue_action(cb: CallbackQuery):
     if action in ("finish","menu"):
         _new_catalogue_snapshot(session,"completed" if action=="finish" else "abandoned"); SESSIONS.pop(key,None)
         await cb.answer("Завершено"); text,kb=tg_main_menu(db.get_or_create_user("tg",cb.from_user.id)); await cb.message.answer(text,reply_markup=kb,parse_mode="HTML"); return
+    if action=="write":
+        item=session["queue"][0]
+        if int(parts[2]) != int(item["id"]): await cb.answer("Вопрос устарел"); return
+        session["awaiting_text_item_id"]=int(item["id"])
+        await cb.answer()
+        await cb.message.answer("Отправь ответ одним сообщением на английском.")
+        return
     item=session["queue"][0]
     try:
         if int(parts[2])!=int(item["id"]): raise ValueError()
@@ -432,6 +444,22 @@ async def tg_talk_stop(message: Message):
 
 @dp.message(F.text)
 async def tg_ai_chat_message(message: Message):
+    study_key=f"tg:{message.from_user.id}"
+    study_session=SESSIONS.get(study_key)
+    if study_session and study_session.get("awaiting_text_item_id") and study_session.get("queue"):
+        item=study_session["queue"][0]
+        answer=(message.text or "").strip()[:4000]
+        content=item.get("content") if isinstance(item.get("content"),dict) else {}
+        expected=str(content.get("correct_answer") or item.get("translation") or "").strip()
+        correct=bool(expected) and answer.casefold()==expected.casefold()
+        skill=skill_for_item(item)
+        db.record_learning_item_answer(study_session["user_id"],item["id"],skill,correct,answer,expected,study_session.get("session_id"))
+        db.refresh_user_skill_level(study_session["user_id"],skill)
+        study_session["queue"].pop(0); study_session["total_answered"]+=1; study_session["correct_count"]+=int(correct); study_session["exam_mistakes"]+=int(not correct); study_session["awaiting_text_item_id"]=None
+        _new_catalogue_snapshot(study_session)
+        await message.answer("✅ Ответ принят." if correct else f"❌ Ответ записан. Ожидалось: {expected or 'проверь материал и пример'}.")
+        await _new_tg_show(message.chat.id,message.from_user.id,study_key)
+        return
     history = AI_TUTOR_SESSIONS.get(f"tg:{message.from_user.id}")
     if history is None:
         if "|" in (message.text or ""):
@@ -711,6 +739,21 @@ def vk_message_cb(bot: VkWorkspaceBot, chat_id: str, text: str):
     print(f"[VK] message from {chat_id}: {text[:80]!r}")
     clean_text = (text or "").strip()
     user = db.get_or_create_user("vk", chat_id)
+    study_key=f"vk:{chat_id}"
+    study_session=SESSIONS.get(study_key)
+    if study_session and study_session.get("awaiting_text_item_id") and study_session.get("queue"):
+        item=study_session["queue"][0]
+        content=item.get("content") if isinstance(item.get("content"),dict) else {}
+        expected=str(content.get("correct_answer") or item.get("translation") or "").strip()
+        correct=bool(expected) and clean_text.casefold()==expected.casefold()
+        skill=skill_for_item(item)
+        db.record_learning_item_answer(study_session["user_id"],item["id"],skill,correct,clean_text[:4000],expected,study_session.get("session_id"))
+        db.refresh_user_skill_level(study_session["user_id"],skill)
+        study_session["queue"].pop(0); study_session["total_answered"]+=1; study_session["correct_count"]+=int(correct); study_session["exam_mistakes"]+=int(not correct); study_session["awaiting_text_item_id"]=None
+        _new_catalogue_snapshot(study_session)
+        bot.send_text(chat_id=chat_id,text="Ответ принят." if correct else f"Ответ записан. Ожидалось: {expected or 'проверь материал и пример'}.")
+        _new_vk_show(chat_id,study_key)
+        return
 
     if clean_text.lower() in ("/link", "код", "привязка", "/start", "старт", "меню", "/menu", "start"):
         if clean_text.lower() in ("/link", "код", "привязка"):
@@ -825,6 +868,13 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
             _new_catalogue_snapshot(session,"paused"); SESSIONS.pop(s_key,None); bot.answer_callback_query(query_id=query_id,text="Сохранено"); bot.send_text(chat_id=chat_id,text="⏸ Занятие на паузе. Нажми «Продолжить»."); return
         if action in ("finish","menu"):
             _new_catalogue_snapshot(session,"completed" if action=="finish" else "abandoned"); SESSIONS.pop(s_key,None); bot.answer_callback_query(query_id=query_id,text="Завершено"); vk_send_menu(chat_id,user); return
+        if action=="write":
+            item=session["queue"][0]
+            if int(parts[2]) != int(item["id"]): bot.answer_callback_query(query_id=query_id,text="Вопрос устарел"); return
+            session["awaiting_text_item_id"]=int(item["id"])
+            bot.answer_callback_query(query_id=query_id,text="Отправь ответ сообщением")
+            bot.send_text(chat_id=chat_id,text="Напиши ответ одним сообщением на английском.")
+            return
         item=session["queue"][0]
         try:
             if int(parts[2])!=int(item["id"]): raise ValueError()
