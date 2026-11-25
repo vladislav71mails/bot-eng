@@ -248,6 +248,45 @@ def get_published_learning_items(item_type: str | None = None, level: str | None
     return query.limit(max(1, min(int(limit), 500))).execute().data or []
 
 
+
+def get_published_learning_items_by_ids(item_ids: list[int]) -> list[dict]:
+    """Load a saved session queue without exposing draft or archived catalogue items."""
+    clean_ids = list(dict.fromkeys(int(item_id) for item_id in item_ids if int(item_id) > 0))
+    if not clean_ids:
+        return []
+    return (
+        supabase.table("learning_items").select("*")
+        .eq("status", "published").in_("id", clean_ids).execute().data or []
+    )
+
+
+def get_resumable_learning_session(user_id: str, platform: str) -> dict | None:
+    """Return the newest active/paused session for one user and platform."""
+    if platform not in {"tg", "vk"}:
+        raise ValueError("Unsupported platform")
+    rows = (
+        supabase.table("learning_sessions").select("*")
+        .eq("user_id", user_id).eq("platform", platform)
+        .in_("status", ["active", "paused"])
+        .order("started_at", desc=True).limit(1).execute().data or []
+    )
+    return rows[0] if rows else None
+
+
+def abandon_open_learning_sessions(user_id: str, platform: str) -> int:
+    """Close any active/paused sessions before starting a fresh one."""
+    if platform not in {"tg", "vk"}:
+        raise ValueError("Unsupported platform")
+    now = datetime.now(timezone.utc).isoformat()
+    result = (
+        supabase.table("learning_sessions")
+        .update({"status": "abandoned", "ended_at": now, "updated_at": now})
+        .eq("user_id", user_id).eq("platform", platform)
+        .in_("status", ["active", "paused"]).execute()
+    )
+    return len(result.data or [])
+
+
 def get_user_item_progress(user_id: str, item_ids: list[int] | None = None) -> list[dict]:
     query = supabase.table("user_item_progress").select("*").eq("user_id", user_id)
     if item_ids is not None:
