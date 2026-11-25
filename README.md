@@ -18,6 +18,7 @@ WEB_HTTPS_ONLY=false
 ```
 
 3. Run `migration-dashboard-v2.sql` once in the Supabase SQL Editor. It adds the translated-example and category fields if they are missing and creates lookup indexes. It does not delete existing data.
+4. For smart review and reminders, back up the database and then run `migration-smart-review-reminders.sql`. It adds `last_review_at` to progress and reminder preferences to users; existing progress and users are preserved.
 4. Start with `python web_admin.py` and open `http://127.0.0.1:5050`.
 
 ### Panel features
@@ -29,6 +30,7 @@ WEB_HTTPS_ONLY=false
 - Export the complete dictionary as a UTF-8 JSON backup.
 - Select multiple phrases and assign a category in one operation.
 - Rename a category across the whole dictionary without editing each phrase.
+- Dashboard vocabulary is also used by the bot's personal progress system; review progress remains per user.
 - Import up to 2,000 records from a JSON file or pasted JSON. The panel previews valid rows and duplicates; the server checks again before inserting.
 - Duplicate phrase comparison ignores case, Unicode compatibility differences and repeated/leading/trailing whitespace. Duplicates already in the database and duplicates inside the same import are skipped.
 
@@ -50,6 +52,20 @@ WEB_HTTPS_ONLY=false
 Required fields: `phrase`, `transcription`, `translation`, `example`. Optional fields: `example_translation`, `category`. You can also wrap the array in an object with a `words` property.
 
 Keep the panel bound to `127.0.0.1`; do not expose it publicly without HTTPS and additional security controls. Supabase credentials remain server-side.
+
+## Smart review and daily reminders
+
+The bot prioritizes words whose `next_review` time has arrived, then new words. When the learner has caught up on new material, it brings back previously studied words, starting with the least recently reviewed. The dedicated **🔁 Повторить старые слова** mode (or Telegram `/review`) practices words with existing progress only.
+
+Correct answers gradually extend the interval (12 hours, 1 day, 3 days, 7 days, 14 days, then 30 days). A wrong answer resets the correct streak, adds the word to the mistakes pool and schedules another attempt after 10 minutes. This is a lightweight SM-2-inspired schedule rather than a claim of a scientifically calibrated model.
+
+Daily reminders are opt-in:
+- Telegram: `/reminder 19:00 Europe/Berlin`
+- Check current setting: `/reminder`
+- Disable: `/reminder off`
+- VK Teams: `напоминание 19:00 Europe/Berlin` or `напоминание выкл`
+
+The timezone uses an IANA name such as `Europe/Berlin` or `Europe/Moscow`. The reminder scheduler runs inside the bot process; therefore reminders are sent only while `main.py` is running. If Telegram and VK are linked, Telegram is preferred to avoid duplicate notifications. The new reminder settings default to disabled.
 
 ## Bot run
 
