@@ -90,6 +90,7 @@ def start_training(session_key: str, user_id: str, mode: str) -> dict | None:
         "total_answered": 0,
         "last_msg_id": None,  # id последнего сообщения бота (для удаления)
         "last_audio_msg_id": None,  # id голосовой озвучки, чтобы удалять вместе с карточкой
+        "vk_step_message_ids": [],  # все сообщения текущего учебного шага в VK
     }
     return SESSIONS[session_key]
 
@@ -372,8 +373,46 @@ def vk_send_menu(chat_id: str, user: dict, prefix: str = ""):
         print(f"[VK] send_menu error: {e}")
 
 
+def _vk_message_id(response):
+    """Extract VK Teams message ID from common response shapes."""
+    if not isinstance(response, dict):
+        return None
+    for key in ("msgId", "messageId", "message_id", "id"):
+        value = response.get(key)
+        if value:
+            return str(value)
+    for key in ("message", "result", "data"):
+        nested = response.get(key)
+        if isinstance(nested, dict):
+            found = _vk_message_id(nested)
+            if found:
+                return found
+    return None
+
+
+def _vk_track_message(session: dict, response):
+    msg_id = _vk_message_id(response)
+    if msg_id:
+        session.setdefault("vk_step_message_ids", []).append(msg_id)
+    else:
+        print(f"[VK] Could not extract sent message ID: {response}")
+
+
+def _vk_delete_step_messages(bot: VkWorkspaceBot, chat_id: str, session: dict):
+    ids = session.get("vk_step_message_ids") or []
+    for msg_id in ids:
+        try:
+            result = bot.delete_message(chat_id, msg_id)
+            print(f"[VK] deleted message {msg_id}: {result}")
+        except Exception as e:
+            print(f"[VK] delete message {msg_id} failed: {e}")
+    session["vk_step_message_ids"] = []
+
+
 def vk_send_step(chat_id: str, session_key: str):
     session = SESSIONS.get(session_key)
+    if session:
+        _vk_delete_step_messages(vk_bot, chat_id, session)
     if not session or not session["queue"]:
         user = db.get_or_create_user("vk", chat_id)
         prefix = "🎉 Тренировка завершена!\n\n"
@@ -391,11 +430,12 @@ def vk_send_step(chat_id: str, session_key: str):
     try:
         if is_card:
             text = f"🆕 Запомни фразу:\n\n{format_word_card_plain(word)}"
-            vk_bot.send_text(
+            response = vk_bot.send_text(
                 chat_id=chat_id,
                 text=text,
                 inline_keyboard_markup=json.dumps(markup, ensure_ascii=False),
             )
+            _vk_track_message(session, response)
         else:
             q_num = session["total_answered"] + 1
             q_left = len(session["queue"])
@@ -403,11 +443,12 @@ def vk_send_step(chat_id: str, session_key: str):
                 f"❓ Вопрос #{q_num} (осталось: {q_left})\n\n"
                 f"Как переводится:\n🇬🇧 {word['phrase']} [{word['transcription']}]?"
             )
-            vk_bot.send_text(
+            response = vk_bot.send_text(
                 chat_id=chat_id,
                 text=text,
                 inline_keyboard_markup=json.dumps(markup, ensure_ascii=False),
             )
+            _vk_track_message(session, response)
     except Exception as e:
         print(f"[VK] send_step error: {e}")
 
@@ -491,7 +532,8 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
         if word_id in words:
             try:
                 audio_path = tts.get_audio_path(words[word_id]["phrase"], word_id)
-                bot.send_voice(chat_id=chat_id, file_path=audio_path)
+                response = bot.send_voice(chat_id=chat_id, file_path=audio_path)
+                _vk_track_message(session, response)
             except Exception as e:
                 print(f"[VK] audio error: {e}")
                 bot.send_text(chat_id=chat_id, text="Не удалось сгенерировать озвучку.")
@@ -515,13 +557,14 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
 
         if is_right:
             bot.answer_callback_query(query_id=query_id, text="✅ Верно!")
-            bot.send_text(
+            response = bot.send_text(
                 chat_id=chat_id,
                 text=f"✅ Верно!\n🇬🇧 {current_word['phrase']} — {current_word['translation']}",
             )
+            _vk_track_message(session, response)
         else:
             bot.answer_callback_query(query_id=query_id, text="❌ Ошибка!", show_alert=True)
-            bot.send_text(
+            response = bot.send_text(
                 chat_id=chat_id,
                 text=(
                     f"❌ Ошибка! Добавлено в работу над ошибками.\n"
@@ -529,6 +572,7 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
                     f"🎬 {current_word['example']}"
                 ),
             )
+            _vk_track_message(session, response)
             session["queue"].append(current_word)
             if session["mode"] == "exam":
                 session["exam_mistakes"] += 1
