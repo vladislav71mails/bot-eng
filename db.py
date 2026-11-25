@@ -393,6 +393,40 @@ def save_user_skill_level(user_id: str, skill: str, cefr_level: str, confidence:
     return result[0] if result else payload
 
 
+def refresh_user_skill_level(user_id: str, skill: str, window: int = 20) -> dict:
+    """Re-estimate one skill's CEFR level from its latest answer events."""
+    from lesson_engine import estimate_skill_level
+
+    allowed = {"vocabulary", "phrases", "grammar", "listening", "speaking"}
+    if skill not in allowed:
+        raise ValueError("Unknown learning skill")
+    current_rows = (
+        supabase.table("user_skill_levels").select("*")
+        .eq("user_id", user_id).eq("skill", skill).limit(1).execute().data or []
+    )
+    current = current_rows[0] if current_rows else {}
+    events = (
+        supabase.table("answer_events").select("is_correct")
+        .eq("user_id", user_id).eq("skill", skill)
+        .order("created_at", desc=True).limit(max(10, min(int(window), 50)))
+        .execute().data or []
+    )
+    results = [bool(row.get("is_correct")) for row in reversed(events)]
+    level, confidence, sample_count = estimate_skill_level(
+        current.get("cefr_level") or "A1", results
+    )
+    # Do not overwrite a previously measured confidence when there is not enough evidence.
+    if sample_count < 10:
+        return current or {
+            "user_id": user_id, "skill": skill, "cefr_level": "A1",
+            "confidence": 0, "sample_count": sample_count,
+        }
+    return save_user_skill_level(
+        user_id, skill, level, confidence,
+        max(int(current.get("sample_count") or 0), sample_count),
+    )
+
+
 def add_new_word(phrase: str, transcription: str, translation: str, example: str, example_translation: str = ""):
     supabase.table("words").insert({
         "phrase": phrase.strip(),
