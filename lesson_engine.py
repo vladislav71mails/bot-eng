@@ -61,13 +61,25 @@ def select_items(items: list[dict], skill_levels: list[dict] | dict | None = Non
         rng.shuffle(published)
         return published[:limit]
 
+    # New learners may have no saved skill estimate yet. In that case, begin
+    # at the lowest level actually available for each skill instead of assuming
+    # A1 exists; otherwise a catalogue containing only B1+ material would yield
+    # an empty lesson forever.
+    lowest_available = {}
+    for item in published:
+        skill = skill_for_item(item)
+        item_level = str(item.get("level") or "A1").upper()
+        if skill not in lowest_available or level_index(item_level) < level_index(lowest_available[skill]):
+            lowest_available[skill] = item_level
+
     pools = defaultdict(list)
     for item in published:
         if item.get("status") != "published":
             continue
         skill = skill_for_item(item)
         target = levels.get(skill, {})
-        target_level = str(target.get("cefr_level") or "A1").upper()
+        saved_level = target.get("cefr_level") if isinstance(target, dict) else None
+        target_level = str(saved_level or lowest_available.get(skill) or "A1").upper()
         item_level = str(item.get("level") or "A1").upper()
         # Keep items at the current level and one adjacent level on either side.
         if abs(level_index(item_level) - level_index(target_level)) > 1:
