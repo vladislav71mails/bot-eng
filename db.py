@@ -544,7 +544,7 @@ def complete_exam_attempt(session_id: int, correct_answers: int, mistakes: int) 
     correct_answers = max(0, int(correct_answers))
     mistakes = max(0, int(mistakes))
     total = int(row.get("total_questions") or 0)
-    passed = mistakes <= 2
+    passed = (correct_answers + mistakes >= total) and mistakes <= 2
     result = supabase.table("exam_attempts").update({
         "correct_answers": correct_answers,
         "mistakes": mistakes,
