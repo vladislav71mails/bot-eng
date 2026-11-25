@@ -1,6 +1,7 @@
 import unittest
+from datetime import datetime, timezone
 
-from learning_runtime import restore_session, serialize_session
+from learning_runtime import filter_exam_items, restore_session, serialize_session
 
 
 class LearningRuntimeTests(unittest.TestCase):
@@ -46,6 +47,40 @@ class LearningRuntimeTests(unittest.TestCase):
     def test_restore_rejects_invalid_queue_shape(self):
         with self.assertRaises(ValueError):
             restore_session({"status": "active", "queue": {}}, [])
+
+
+    def test_exam_period_filters_published_items_by_local_day(self):
+        now = datetime(2026, 11, 25, 18, 0, tzinfo=timezone.utc)
+        items = [
+            {"id": 1, "status": "published", "created_at": "2026-11-25T08:00:00Z"},
+            {"id": 2, "status": "published", "created_at": "2026-11-24T23:59:59Z"},
+            {"id": 3, "status": "draft", "created_at": "2026-11-25T09:00:00Z"},
+            {"id": 4, "status": "published", "created_at": "invalid"},
+        ]
+        chosen = filter_exam_items(items, "today", now=now)
+        self.assertEqual({item["id"] for item in chosen}, {1})
+
+    def test_exam_week_and_two_week_windows(self):
+        now = datetime(2026, 11, 25, 12, 0, tzinfo=timezone.utc)
+        items = [
+            {"id": 1, "status": "published", "created_at": "2026-11-24T00:00:00Z"},
+            {"id": 2, "status": "published", "created_at": "2026-11-15T00:00:00Z"},
+            {"id": 3, "status": "published", "created_at": "2026-11-01T00:00:00Z"},
+        ]
+        self.assertEqual({x["id"] for x in filter_exam_items(items, "week", now)}, {1})
+        self.assertEqual({x["id"] for x in filter_exam_items(items, "two_weeks", now)}, {1, 2})
+
+    def test_exam_all_includes_every_published_level(self):
+        items = [
+            {"id": 1, "status": "published", "level": "A1"},
+            {"id": 2, "status": "published", "level": "C2"},
+            {"id": 3, "status": "archived", "level": "B1"},
+        ]
+        self.assertEqual({x["id"] for x in filter_exam_items(items)}, {1, 2})
+
+    def test_exam_rejects_unknown_period(self):
+        with self.assertRaises(ValueError):
+            filter_exam_items([], "month")
 
 
 if __name__ == "__main__":
