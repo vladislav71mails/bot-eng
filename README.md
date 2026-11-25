@@ -15,6 +15,7 @@ WEB_SESSION_SECRET=your_unique_random_secret
 WEB_HOST=127.0.0.1
 WEB_PORT=5050
 WEB_HTTPS_ONLY=false
+SUPABASE_SERVICE_ROLE_KEY=your_service_role_key
 ```
 
 3. Run `migration-dashboard-v2.sql` once in the Supabase SQL Editor. It adds the translated-example and category fields if they are missing and creates lookup indexes. It does not delete existing data.
@@ -65,7 +66,7 @@ New admin endpoints:
 
 Required fields: `phrase`, `transcription`, `translation`, `example`. Optional fields: `example_translation`, `category`. You can also wrap the array in an object with a `words` property.
 
-Keep the panel bound to `127.0.0.1`; do not expose it publicly without HTTPS and additional security controls. Supabase credentials remain server-side.
+The admin panel prefers `SUPABASE_SERVICE_ROLE_KEY` for server-side catalogue writes because the public anon key is restricted by RLS. Keep this key only in the local `.env`; never put it in HTML, JavaScript, a public repository, or a client app. The bot can continue using `SUPABASE_KEY`. Keep the panel bound to `127.0.0.1`; do not expose it publicly without HTTPS and additional security controls.
 
 ## Unified learning content catalogue
 
