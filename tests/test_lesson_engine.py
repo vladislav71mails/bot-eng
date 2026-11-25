@@ -38,6 +38,15 @@ class LessonEngineTests(unittest.TestCase):
         chosen = select_items(self.items, skill_levels=levels, limit=10, rng=random.Random(1))
         self.assertNotIn(1, {row["id"] for row in chosen})
 
+    def test_new_learner_uses_lowest_level_available_for_each_skill(self):
+        catalogue = [
+            {"id": 20, "item_type": "word", "title": "B1 word", "translation": "слово", "level": "B1", "status": "published"},
+            {"id": 21, "item_type": "phrase", "title": "B2 phrase", "translation": "фраза", "level": "B2", "status": "published"},
+            {"id": 22, "item_type": "grammar", "title": "C1 grammar", "body": "Choose", "level": "C1", "status": "published"},
+        ]
+        chosen = select_items(catalogue, skill_levels=[], limit=10, rng=random.Random(4))
+        self.assertEqual({row["id"] for row in chosen}, {20, 21, 22})
+
     def test_choices_are_unique_and_include_answer(self):
         choices = make_choices(self.items[0], self.items, rng=random.Random(2))
         self.assertIn("понять", choices)
