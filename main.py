@@ -591,6 +591,31 @@ def vk_message_cb(bot: VkWorkspaceBot, chat_id: str, text: str):
             bot.send_text(chat_id=chat_id, text=f"Не удалось сохранить настройки: {exc}")
         return
 
+    ai_key = f"vk:{chat_id}"
+    if clean_text.lower() in ("диалог", "разговор", "начать диалог"):
+        if not ai_tutor.get_settings()["enabled"]:
+            bot.send_text(chat_id=chat_id, text="AI-собеседник отключён в веб-панели.")
+        else:
+            AI_TUTOR_SESSIONS[ai_key] = []
+            bot.send_text(chat_id=chat_id, text="Разговорная практика включена. Пишите по-английски; выход: «стоп диалог».")
+        return
+    if clean_text.lower() in ("стоп диалог", "закончить диалог"):
+        AI_TUTOR_SESSIONS.pop(ai_key, None)
+        bot.send_text(chat_id=chat_id, text="Разговорная практика завершена.")
+        return
+    history = AI_TUTOR_SESSIONS.get(ai_key)
+    if history is not None:
+        history.append({"role": "user", "content": clean_text[:4000]})
+        try:
+            answer = ai_tutor.chat_sync(history)
+            history.append({"role": "assistant", "content": answer})
+            del history[:-12]
+            bot.send_text(chat_id=chat_id, text=answer)
+        except Exception as exc:
+            if history and history[-1].get("role") == "user":
+                history.pop()
+            bot.send_text(chat_id=chat_id, text=f"Не удалось получить ответ AI: {exc}")
+        return
     if "|" in clean_text:
         parts = [p.strip() for p in clean_text.split("|")]
         if len(parts) in (4, 5):
