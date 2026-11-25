@@ -123,10 +123,12 @@ def start_training(session_key: str, user_id: str, mode: str) -> dict | None:
 from lesson_engine import select_items, make_choices, skill_for_item
 from learning_runtime import restore_session
 
-def _new_catalogue_session(user_id, platform, mode, item_type=None, period="all"):
+def _new_catalogue_session(user_id, platform, mode, item_type=None, period="all", course_id=None):
     items = db.get_all_published_learning_items()
     if item_type:
         items = [x for x in items if x.get("item_type") == item_type]
+    if course_id is not None:
+        items = [x for x in items if int(x.get("course_id") or 0) == int(course_id)]
     if mode == "exam" and period != "all":
         timezone_name = db.get_user_study_timezone(user_id)
         recent_ids = set(db.get_recently_studied_item_ids(user_id, period, timezone_name))
@@ -215,6 +217,12 @@ def _new_vk_show(chat_id,key):
 async def tg_new_learning_menu(cb: CallbackQuery):
     action=cb.data.split(":",1)[1]; user=db.get_or_create_user("tg",cb.from_user.id); key=f"tg:{cb.from_user.id}"
     await cb.answer()
+    if action=="courses":
+        courses=db.get_published_learning_courses()
+        rows=[[InlineKeyboardButton(text=(c["title"][:60]),callback_data=f"learn:course:{c['id']}")] for c in courses]
+        rows.append([InlineKeyboardButton(text="↩️ Меню",callback_data="learn:menu")])
+        await cb.message.answer("🧭 <b>Тематические курсы</b>\nВыбери программу:",reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),parse_mode="HTML")
+        return
     if action=="exams":
         kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t,callback_data="learn:exam:"+p)] for t,p in [("Сегодня","today"),("7 дней","week"),("14 дней","two_weeks"),("Весь каталог","all")]]+[[InlineKeyboardButton(text="↩️ Меню",callback_data="learn:menu")]])
         await cb.message.answer("📝 Выбери экзамен по опубликованным материалам:",reply_markup=kb); return
@@ -234,10 +242,11 @@ async def tg_new_learning_menu(cb: CallbackQuery):
     elif action in ("settings","reminders"):
         await cb.message.answer("Напоминания: /reminder 19:00 Europe/Berlin · /reminder off. Уровни навыков определяются автоматически."); return
     else:
-        mode="exam" if action.startswith("exam:") else action
+        course_id = int(action.split(":",1)[1]) if action.startswith("course:") else None
+        mode="exam" if action.startswith("exam:") else ("mixed" if course_id is not None else action)
         period=action.split(":",1)[1] if action.startswith("exam:") else "all"
-        item_type=None if mode in ("mixed","exam") else mode
-        try: session=_new_catalogue_session(user["id"],"tg",mode,item_type,period)
+        item_type=None if mode in ("mixed","exam") or course_id is not None else mode
+        try: session=_new_catalogue_session(user["id"],"tg",mode,item_type,period,course_id)
         except Exception as exc: await cb.message.answer(f"Ошибка каталога: {exc}. Примени миграции каталога и прогресса."); return
         if not session: await cb.message.answer("Нет опубликованных материалов в этом разделе."); return
     SESSIONS[key]=session
@@ -290,6 +299,7 @@ def tg_main_menu(user: dict) -> tuple[str, InlineKeyboardMarkup]:
         [InlineKeyboardButton(text="🔤 Слова", callback_data="learn:word"), InlineKeyboardButton(text="💬 Фразы", callback_data="learn:phrase")],
         [InlineKeyboardButton(text="🎧 Аудирование", callback_data="learn:listening"), InlineKeyboardButton(text="🗣 Диалоги", callback_data="learn:dialogue")],
         [InlineKeyboardButton(text="📖 Грамматика", callback_data="learn:grammar")],
+        [InlineKeyboardButton(text="🧭 Тематические курсы", callback_data="learn:courses")],
         [InlineKeyboardButton(text="📝 Экзамены", callback_data="learn:exams")],
         [InlineKeyboardButton(text="📊 Статистика", callback_data="learn:stats")],
         [InlineKeyboardButton(text="🗨 Разговорная практика", callback_data="learn:talk")],
@@ -589,6 +599,7 @@ def vk_send_menu(chat_id: str, user: dict, prefix: str = ""):
         [{"text":"🔤 Слова","callbackData":"learn:word"},{"text":"💬 Фразы","callbackData":"learn:phrase"}],
         [{"text":"🎧 Аудирование","callbackData":"learn:listening"},{"text":"🗣 Диалоги","callbackData":"learn:dialogue"}],
         [{"text":"📖 Грамматика","callbackData":"learn:grammar"}],
+        [{"text":"🧭 Тематические курсы","callbackData":"learn:courses"}],
         [{"text":"📝 Экзамены","callbackData":"learn:exams"}],
         [{"text":"📊 Статистика","callbackData":"learn:stats"}],
         [{"text":"🗨 Разговорная практика","callbackData":"learn:talk"}],
@@ -755,6 +766,11 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
 
     if cb_data.startswith("learn:"):
         action=cb_data.split(":",1)[1]
+        if action=="courses":
+            courses=db.get_published_learning_courses()
+            rows=[[{"text":c["title"][:60],"callbackData":f"learn:course:{c['id']}"}] for c in courses]
+            bot.answer_callback_query(query_id=query_id,text="Курсы")
+            bot.send_text(chat_id=chat_id,text="🧭 Тематические курсы:",inline_keyboard_markup=json.dumps(rows,ensure_ascii=False)); return
         if action=="exams":
             bot.answer_callback_query(query_id=query_id,text="Выбери экзамен")
             rows=[[{"text":t,"callbackData":"learn:exam:"+p}] for t,p in [("Сегодня","today"),("7 дней","week"),("14 дней","two_weeks"),("Весь каталог","all")]]
@@ -774,10 +790,11 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
         elif action in ("settings","reminders"):
             bot.answer_callback_query(query_id=query_id,text="Настройки"); bot.send_text(chat_id=chat_id,text="Напоминания: напоминание 19:00 Europe/Berlin или напоминание выкл."); return
         else:
-            mode="exam" if action.startswith("exam:") else action
+            course_id = int(action.split(":",1)[1]) if action.startswith("course:") else None
+            mode="exam" if action.startswith("exam:") else ("mixed" if course_id is not None else action)
             period=action.split(":",1)[1] if action.startswith("exam:") else "all"
-            item_type=None if mode in ("mixed","exam") else mode
-            try: session=_new_catalogue_session(user["id"],"vk",mode,item_type,period)
+            item_type=None if mode in ("mixed","exam") or course_id is not None else mode
+            try: session=_new_catalogue_session(user["id"],"vk",mode,item_type,period,course_id)
             except Exception as exc:
                 bot.answer_callback_query(query_id=query_id,text="Ошибка каталога",show_alert=True); bot.send_text(chat_id=chat_id,text=f"Ошибка: {exc}. Примени миграции каталога и прогресса."); return
             if not session: bot.answer_callback_query(query_id=query_id,text="Нет опубликованных материалов",show_alert=True); return
