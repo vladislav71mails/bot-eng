@@ -260,8 +260,22 @@ async def tg_new_learning_menu(cb: CallbackQuery):
         if ai_tutor.get_settings()["enabled"]: AI_TUTOR_SESSIONS[key]=[]; await cb.message.answer("🗣 Диалог начат. Пиши по-английски; /stop_talk — выход.")
         else: await cb.message.answer("Включи локального AI-собеседника в веб-панели.")
         return
-    elif action in ("settings","reminders"):
-        await cb.message.answer("Напоминания: /reminder 19:00 Europe/Berlin · /reminder off. Уровни навыков определяются автоматически."); return
+    elif action=="reminders":
+        enabled=bool(user.get("study_reminder_enabled"))
+        kb=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔔 Включить · 19:00",callback_data="learn:reminder:on")],
+            [InlineKeyboardButton(text="🔕 Выключить",callback_data="learn:reminder:off")],
+            [InlineKeyboardButton(text="↩️ Меню",callback_data="learn:menu")],
+        ])
+        await cb.message.answer(f"Уведомления сейчас {'включены' if enabled else 'выключены'}. Часовой пояс: {db.get_user_study_timezone(user['id'])}.",reply_markup=kb); return
+    elif action=="reminder:on":
+        db.set_study_reminder(user["id"],True,"19:00",db.get_user_study_timezone(user["id"]))
+        await cb.message.answer("🔔 Ежедневные напоминания включены на 19:00."); return
+    elif action=="reminder:off":
+        db.set_study_reminder(user["id"],False)
+        await cb.message.answer("🔕 Ежедневные напоминания выключены."); return
+    elif action=="settings":
+        await cb.message.answer("⚙️ Уровни по навыкам пересчитываются автоматически по ответам. Часовой пояс уведомлений можно изменить командой /reminder 19:00 Europe/Berlin."); return
     else:
         course_id = int(action.split(":",1)[1]) if action.startswith("course:") else None
         mode="exam" if action.startswith("exam:") else ("mixed" if course_id is not None else action)
@@ -849,8 +863,19 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
             if ai_tutor.get_settings()["enabled"]: AI_TUTOR_SESSIONS[f"vk:{chat_id}"]=[]; bot.send_text(chat_id=chat_id,text="Диалог начат. Пиши по-английски; выход: стоп диалог.")
             else: bot.send_text(chat_id=chat_id,text="Включи AI-собеседника в веб-панели.")
             bot.answer_callback_query(query_id=query_id,text="Готово"); return
-        elif action in ("settings","reminders"):
-            bot.answer_callback_query(query_id=query_id,text="Настройки"); bot.send_text(chat_id=chat_id,text="Напоминания: напоминание 19:00 Europe/Berlin или напоминание выкл."); return
+        elif action=="reminders":
+            enabled=bool(user.get("study_reminder_enabled"))
+            rows=[[{"text":"🔔 Включить · 19:00","callbackData":"learn:reminder:on"}],[{"text":"🔕 Выключить","callbackData":"learn:reminder:off"}]]
+            bot.answer_callback_query(query_id=query_id,text="Уведомления")
+            bot.send_text(chat_id=chat_id,text=f"Уведомления сейчас {'включены' if enabled else 'выключены'}. Часовой пояс: {db.get_user_study_timezone(user['id'])}.",inline_keyboard_markup=json.dumps(rows,ensure_ascii=False)); return
+        elif action=="reminder:on":
+            db.set_study_reminder(user["id"],True,"19:00",db.get_user_study_timezone(user["id"]))
+            bot.answer_callback_query(query_id=query_id,text="Включено"); bot.send_text(chat_id=chat_id,text="🔔 Напоминания включены на 19:00."); return
+        elif action=="reminder:off":
+            db.set_study_reminder(user["id"],False)
+            bot.answer_callback_query(query_id=query_id,text="Выключено"); bot.send_text(chat_id=chat_id,text="🔕 Напоминания выключены."); return
+        elif action=="settings":
+            bot.answer_callback_query(query_id=query_id,text="Настройки"); bot.send_text(chat_id=chat_id,text="Уровни навыков пересчитываются автоматически. Часовой пояс: команда «напоминание 19:00 Europe/Berlin»."); return
         else:
             course_id = int(action.split(":",1)[1]) if action.startswith("course:") else None
             mode="exam" if action.startswith("exam:") else ("mixed" if course_id is not None else action)
