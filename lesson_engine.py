@@ -1,0 +1,137 @@
+"""Selection and presentation helpers for the administrator-managed learning catalogue.
+
+This module is deliberately independent from Telegram/VK so its behaviour can be
+unit-tested without Supabase credentials or a running bot.
+"""
+from __future__ import annotations
+
+import random
+from collections import defaultdict
+
+LEVELS = ("A1", "A2", "B1", "B2", "C1", "C2")
+TYPE_TO_SKILL = {
+    "word": "vocabulary",
+    "phrase": "phrases",
+    "dialogue": "speaking",
+    "listening": "listening",
+    "grammar": "grammar",
+}
+SKILL_TO_TYPES = {
+    "vocabulary": ("word",),
+    "phrases": ("phrase",),
+    "speaking": ("dialogue",),
+    "listening": ("listening",),
+    "grammar": ("grammar",),
+}
+BALANCED_SKILLS = ("vocabulary", "phrases", "listening", "speaking", "grammar")
+
+
+def skill_for_item(item: dict) -> str:
+    return TYPE_TO_SKILL.get(str(item.get("item_type") or "").lower(), "vocabulary")
+
+
+def level_index(level: str) -> int:
+    try:
+        return LEVELS.index(str(level or "A1").upper())
+    except ValueError:
+        return 0
+
+
+def select_items(items: list[dict], skill_levels: list[dict] | dict | None = None,
+                 progress: list[dict] | None = None, limit: int = 10,
+                 session_type: str = "mixed", rng=None) -> list[dict]:
+    """Choose published items fairly across skills, prioritising due/recently weak items.
+
+    Content is never generated here: every returned item must come from the supplied
+    published catalogue. Mixed sessions reserve slots across available skills first.
+    """
+    rng = rng or random
+    limit = max(1, min(int(limit), 50))
+    levels = {}
+    if isinstance(skill_levels, dict):
+        levels = skill_levels
+    else:
+        levels = {row.get("skill"): row for row in (skill_levels or [])}
+
+    progress_by_id = {int(row["item_id"]): row for row in (progress or []) if row.get("item_id") is not None}
+    pools = defaultdict(list)
+    for item in items or []:
+        if item.get("status") != "published":
+            continue
+        skill = skill_for_item(item)
+        target = levels.get(skill, {})
+        target_level = str(target.get("cefr_level") or "A1").upper()
+        item_level = str(item.get("level") or "A1").upper()
+        # Keep items at the current level and one adjacent level on either side.
+        if abs(level_index(item_level) - level_index(target_level)) > 1:
+            continue
+        row = dict(item)
+        row["_skill"] = skill
+        p = progress_by_id.get(int(item["id"]), {})
+        row["_progress"] = p
+        pools[skill].append(row)
+
+    def rank(row):
+        p = row["_progress"]
+        due = p.get("next_review")
+        mistakes = bool(p.get("in_mistakes_pool"))
+        mastery = int(p.get("mastery_score") or 0)
+        # Due/mistake items first, then low mastery; random tie-break avoids fixed order.
+        return (0 if mistakes else 1, 0 if due is None else 1, mastery, rng.random())
+
+    for skill in pools:
+        pools[skill].sort(key=rank)
+
+    selected = []
+    seen = set()
+    available = [skill for skill in BALANCED_SKILLS if pools.get(skill)]
+    if session_type == "exam":
+        # Exam samples across all available published content, not only due items.
+        flat = [row for pool in pools.values() for row in pool]
+        rng.shuffle(flat)
+        return flat[:limit]
+
+    # Round-robin gives every available skill a place before any skill dominates.
+    while len(selected) < limit and available:
+        remaining = []
+        for skill in available:
+            candidate = next((row for row in pools[skill] if int(row["id"]) not in seen), None)
+            if candidate is not None and len(selected) < limit:
+                selected.append(candidate)
+                seen.add(int(candidate["id"]))
+            if any(int(row["id"]) not in seen for row in pools[skill]):
+                remaining.append(skill)
+        available = remaining
+    return selected
+
+
+def make_choices(item: dict, catalogue: list[dict], count: int = 4, rng=None) -> list[str]:
+    """Build unique translation choices for word/phrase items."""
+    rng = rng or random
+    correct = str(item.get("translation") or "").strip()
+    if not correct:
+        return []
+    seen = {correct.casefold()}
+    distractors = []
+    for other in catalogue or []:
+        if other.get("id") == item.get("id"):
+            continue
+        value = str(other.get("translation") or "").strip()
+        key = value.casefold()
+        if value and key not in seen:
+            seen.add(key)
+            distractors.append(value)
+    rng.shuffle(distractors)
+    choices = distractors[:max(0, count - 1)] + [correct]
+    rng.shuffle(choices)
+    return choices
+
+
+def item_prompt(item: dict) -> str:
+    """Return the learner-facing prompt without inventing missing content."""
+    item_type = item.get("item_type")
+    title = str(item.get("title") or "").strip()
+    body = str(item.get("body") or "").strip()
+    if item_type in ("word", "phrase"):
+        return title
+    return body or title
