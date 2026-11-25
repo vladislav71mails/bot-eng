@@ -295,7 +295,7 @@ async def tg_send_step(chat_id: int, tg_user_id: int, session_key: str):
         q_left = len(session["queue"])
         text = (
             f"❓ Вопрос #{q_num} (осталось: {q_left})\n\n"
-            f"Как переводится:\n🇬🇧 <b>{word['phrase']}</b> <i>[{word['transcription']}]</i>?"
+            f"Как переводится:\n🇬🇧 <b>{html_escape(word['phrase'], quote=False)}</b> <i>[{html_escape(word['transcription'], quote=False)}]</i>?"
         )
         msg = await tg_bot.send_message(chat_id, text, reply_markup=kb, parse_mode="HTML")
 
@@ -378,7 +378,7 @@ async def tg_answer(cb: CallbackQuery):
         await cb.answer("✅ Верно!")
         try:
             await cb.message.edit_text(
-                f"✅ <b>Верно!</b>\n🇬🇧 {current_word['phrase']} — {current_word['translation']}",
+                f"✅ <b>Верно!</b>\n🇬🇧 {html_escape(current_word['phrase'], quote=False)} — {html_escape(current_word['translation'], quote=False)}",
                 parse_mode="HTML",
             )
         except Exception:
@@ -388,8 +388,8 @@ async def tg_answer(cb: CallbackQuery):
         try:
             await cb.message.edit_text(
                 f"❌ <b>Ошибка!</b> Добавлено в работу над ошибками.\n"
-                f"🇬🇧 {current_word['phrase']} — {current_word['translation']}\n"
-                f"🎬 {current_word['example']}",
+                f"🇬🇧 {html_escape(current_word['phrase'], quote=False)} — {html_escape(current_word['translation'], quote=False)}\n"
+                f"🎬 {html_escape(current_word['example'], quote=False)}",
                 parse_mode="HTML",
             )
         except Exception:
