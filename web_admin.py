@@ -181,6 +181,9 @@ def edit(wid):
     row = {field: str(raw[field] or "").strip() for field in FIELDS if field in raw}
     if not row.get("phrase") or not row.get("translation"):
         return jsonify(error="Фраза и перевод обязательны"), 400
+    for field, value in row.items():
+        if len(value) > MAX_FIELD_LENGTHS[field]:
+            return jsonify(error=f"Поле {field} превышает лимит {MAX_FIELD_LENGTHS[field]} символов"), 400
     key_phrase = normalize_phrase(row["phrase"])
     if any(item["id"] != wid and normalize_phrase(item["phrase"]) == key_phrase
            for item in existing_phrases()):
