@@ -381,6 +381,8 @@ def export_learning_items():
         query = db.table("learning_items").select("*").order("id")
         item_type = request.args.get("type", "").strip().lower()
         status = request.args.get("status", "").strip().lower()
+        level = request.args.get("level", "").strip().upper()
+        category = request.args.get("category", "").strip()
         course_id = request.args.get("course_id", "").strip()
         raw_ids = request.args.get("ids", "").strip()
         if item_type:
@@ -389,6 +391,11 @@ def export_learning_items():
         if status:
             if status not in LEARNING_STATUSES: return jsonify(error="Неизвестный статус"), 400
             query = query.eq("status", status)
+        if level:
+            if level not in LEARNING_LEVELS: return jsonify(error="Неизвестный уровень"), 400
+            query = query.eq("level", level)
+        if category:
+            query = query.eq("category", category)
         if course_id: query = query.eq("course_id", int(course_id))
         if raw_ids:
             try:
