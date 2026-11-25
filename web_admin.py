@@ -628,6 +628,90 @@ def import_learning_items():
         return jsonify(error="Импорт не выполнен. Проверь SQL-миграции и связи курсов."), 503
 
 
+
+@app.get("/api/courses/<int:course_id>/export")
+@auth
+def export_learning_course(course_id):
+    error = ready()
+    if error:
+        return error
+    try:
+        course_rows = db.table("learning_courses").select("*").eq("id", course_id).limit(1).execute().data or []
+        if not course_rows:
+            return jsonify(error="Курс не найден"), 404
+        items = db.table("learning_items").select("*").eq("course_id", course_id).order("id").execute().data or []
+        course = course_rows[0]
+        payload = {"format": "english-learning-catalogue-v1", "course": {"title": course.get("title"), "description": course.get("description") or "", "level": course.get("level") or "A1", "category_id": course.get("category_id")}, "items": items}
+        return Response(json.dumps(payload, ensure_ascii=False, indent=2), mimetype="application/json", headers={"Content-Disposition": f"attachment; filename=course_{course_id}_export.json"})
+    except Exception:
+        app.logger.exception("Could not export learning course")
+        return jsonify(error="Не удалось экспортировать курс"), 503
+
+@app.get("/api/courses/template")
+@auth
+def learning_course_template():
+    payload = {"format": "english-learning-catalogue-v1", "course": {"title": "Course title", "description": "Course description and goals", "level": "A2", "category": "Daily Life"}, "items": [{"item_type": "word", "title": "figure out", "level": "A2", "status": "draft", "category": "Daily Life", "topic": "Problem solving", "body": "To understand or solve something", "translation": "разобраться, понять", "example": "I need to figure out what happened.", "example_translation": "Мне нужно разобраться, что произошло.", "content": {}, "tags": []}]}
+    return Response(json.dumps(payload, ensure_ascii=False, indent=2), mimetype="application/json", headers={"Content-Disposition": "attachment; filename=course_template.json"})
+
+@app.get("/api/courses/<int:course_id>/items")
+@auth
+def course_items(course_id):
+    error = ready()
+    if error:
+        return error
+    try:
+        exists = db.table("learning_courses").select("id").eq("id", course_id).limit(1).execute().data or []
+        if not exists:
+            return jsonify(error="Курс не найден"), 404
+        rows = db.table("learning_items").select("*").eq("course_id", course_id).order("item_type").order("title").execute().data or []
+        return jsonify(rows)
+    except Exception:
+        app.logger.exception("Could not list course items")
+        return jsonify(error="Не удалось загрузить материалы курса"), 503
+
+@app.post("/api/courses/<int:course_id>/items")
+@auth
+def attach_course_items(course_id):
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    ids = (request.get_json(silent=True) or {}).get("ids")
+    if not isinstance(ids, list) or not ids or len(ids) > 2000:
+        return jsonify(error="Выберите от 1 до 2000 материалов"), 400
+    try:
+        clean_ids = list(dict.fromkeys(int(value) for value in ids))
+        if any(value <= 0 for value in clean_ids):
+            raise ValueError()
+        exists = db.table("learning_courses").select("id").eq("id", course_id).limit(1).execute().data or []
+        if not exists:
+            return jsonify(error="Курс не найден"), 404
+        result = db.table("learning_items").update({"course_id": course_id}).in_("id", clean_ids).execute()
+        return jsonify(updated=len(result.data or []), course_id=course_id)
+    except (TypeError, ValueError):
+        return jsonify(error="Некорректный список ID"), 400
+    except Exception:
+        app.logger.exception("Could not attach course items")
+        return jsonify(error="Не удалось добавить материалы в курс"), 503
+
+@app.delete("/api/courses/<int:course_id>/items/<int:item_id>")
+@auth
+def detach_course_item(course_id, item_id):
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    try:
+        result = db.table("learning_items").update({"course_id": None}).eq("id", item_id).eq("course_id", course_id).execute()
+        if not result.data:
+            return jsonify(error="Материал не найден в этом курсе"), 404
+        return jsonify(ok=True)
+    except Exception:
+        app.logger.exception("Could not detach course item")
+        return jsonify(error="Не удалось убрать материал из курса"), 503
+
 @app.put("/api/courses/<int:course_id>")
 @auth
 def update_learning_course(course_id):
