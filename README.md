@@ -60,12 +60,12 @@ The admin panel now has a separate **Единый каталог учебных 
 
 Before using the new catalogue, make a Supabase backup and ensure `migration-dashboard-v2.sql` has been applied (it provides the `words.category` and `words.example_translation` columns used by the import). Then run `migration-learning-catalogue.sql` once in the Supabase SQL Editor. This additive migration creates `learning_items`, adds indexes and an update timestamp trigger, and copies existing vocabulary rows into the catalogue as published word items. It does not delete or rewrite `words`, `user_progress`, users, or account links. Existing words are initially labelled A1 as a temporary import default; review and adjust their levels in the panel before relying on them for level-based lessons.
 
-The web panel supports creating, editing, searching, filtering by type, publishing, saving drafts, and archiving learning items. Archiving is a soft status change; it does not physically delete the row. Only published materials should be made available to learner-facing lesson selection in the next bot integration stage. The current legacy word lessons continue to use the original `words` table until that integration is implemented.
+The web panel supports creating, editing, searching, filtering by type, publishing, saving drafts, and archiving learning items. Archiving is a soft status change; it does not physically delete the row. Only published materials should be made available to learner-facing lesson selection in the next bot integration stage. The Telegram and VK learner menus now launch the unified catalogue engine. New answers, spaced repetition, adaptive skill estimates and persistent sessions are written to the new learning tables; the legacy word tables remain intact as a backup and for account continuity.
 
 
 ## Learning progress and adaptive skill model
 
-After applying `migration-learning-catalogue.sql`, apply `migration-learning-progress.sql` in Supabase. The required order is `migration-dashboard-v2.sql` → `migration-learning-catalogue.sql` → `migration-learning-progress.sql`. The second migration creates:
+Apply the learning migrations in this order after making a Supabase backup: `migration-dashboard-v2.sql` → `migration-learning-catalogue.sql` → `migration-learning-courses.sql` → `migration-learning-progress.sql`. The second migration creates:
 - `user_item_progress`: per-item spaced repetition, mastery score, streaks and mistakes;
 - `answer_events`: append-only answer history for analytics and skill estimation;
 - `learning_sessions`: persistent session state, queue, pause/resume and counters;
