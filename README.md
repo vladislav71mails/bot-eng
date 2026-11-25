@@ -26,12 +26,12 @@ WEB_HTTPS_ONLY=false
 - Add, edit and delete vocabulary entries.
 - Store the Russian translation of the English example in `example_translation`.
 - Assign categories (for example `phrasal verbs`, `work`, `travel`, `everyday`); categories are created simply by typing a new name.
-- Search phrase, pronunciation, translation, examples and category; filter by category.
+- Search phrase, pronunciation, translation, examples and category on the server; browse results in pages of 50 and filter by category.
 - Export the complete dictionary as a UTF-8 JSON backup.
 - Select multiple phrases and assign a category in one operation.
 - Rename a category across the whole dictionary without editing each phrase.
 - Dashboard vocabulary is also used by the bot's personal progress system; review progress remains per user.
-- Import up to 2,000 records from a JSON file or pasted JSON. The panel previews valid rows and duplicates; the server checks again before inserting.
+- Import up to 2,000 records from a JSON file or pasted JSON (2 MB maximum). The server validates fields, checks duplicates and returns a preview before insertion.
 - Duplicate phrase comparison ignores case, Unicode compatibility differences and repeated/leading/trailing whitespace. Duplicates already in the database and duplicates inside the same import are skipped.
 
 ### JSON format
