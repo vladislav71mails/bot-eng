@@ -5,3 +5,4 @@ torch
 torchaudio
 soundfile
 numpy
+omegaconf>=2.3.0
