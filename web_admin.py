@@ -145,7 +145,7 @@ def words_page():
         per_page = min(100, max(10, int(request.args.get("per_page", "50"))))
     except ValueError:
         return jsonify(error="Некорректные параметры страницы"), 400
-    search = re.sub(r"[^\\w\\s'-]", " ", request.args.get("q", "").strip(), flags=re.UNICODE)[:80].strip()
+    search = re.sub(r"[^\w\s'-]", " ", request.args.get("q", "").strip(), flags=re.UNICODE)[:80].strip()
     category = request.args.get("category", "").strip()
     query = db.table("words").select("*", count="exact").order("phrase")
     if category:
