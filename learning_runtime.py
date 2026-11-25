@@ -85,3 +85,45 @@ def restore_session(record: dict, published_items: list[dict]) -> dict:
         "status": status,
         "answer_options": [],
     }
+
+
+def filter_exam_items(items: list[dict], period: str = "all", now=None, rng=None) -> list[dict]:
+    """Filter published catalogue items for all/today/7-day/14-day exams.
+
+    Today starts at midnight in the timezone carried by now. Week scopes are
+    rolling windows ending at now. Invalid creation dates are excluded from
+    bounded scopes but remain eligible for the all-items exam.
+    """
+    import random
+    from datetime import datetime, time, timedelta, timezone
+
+    allowed = {"all", "today", "week", "two_weeks"}
+    if period not in allowed:
+        raise ValueError("Unknown exam period")
+    published = [dict(item) for item in (items or []) if item.get("status") == "published"]
+    if period == "all":
+        selected = published
+    else:
+        current = now or datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=timezone.utc)
+        if period == "today":
+            start = datetime.combine(current.date(), time.min, tzinfo=current.tzinfo)
+        else:
+            start = current - timedelta(days=7 if period == "week" else 14)
+        selected = []
+        for item in published:
+            raw = item.get("created_at")
+            if not raw:
+                continue
+            try:
+                created = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+                if created.tzinfo is None:
+                    created = created.replace(tzinfo=timezone.utc)
+                created = created.astimezone(current.tzinfo)
+            except (TypeError, ValueError):
+                continue
+            if start <= created <= current:
+                selected.append(item)
+    (rng or random).shuffle(selected)
+    return selected
