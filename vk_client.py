@@ -61,6 +61,13 @@ class VkWorkspaceBot:
                 files={"file": f},
             )
 
+    def delete_message(self, chat_id: str, message_id: str):
+        """Delete one bot message in a VK Teams chat."""
+        return self._get(
+            "messages/deleteMessages",
+            {"chatId": chat_id, "msgId": str(message_id)},
+        )
+
     def answer_callback_query(self, query_id: str, text: str = "", show_alert: bool = False):
         return self._get(
             "messages/answerCallbackQuery",
