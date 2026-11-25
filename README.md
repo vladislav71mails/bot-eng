@@ -63,6 +63,16 @@ Before using the new catalogue, make a Supabase backup and run `migration-learni
 The web panel supports creating, editing, searching, filtering by type, publishing, saving drafts, and archiving learning items. Archiving is a soft status change; it does not physically delete the row. Only published materials should be made available to learner-facing lesson selection in the next bot integration stage. The current legacy word lessons continue to use the original `words` table until that integration is implemented.
 
 
+## Learning progress and adaptive skill model
+
+After applying `migration-learning-catalogue.sql`, apply `migration-learning-progress.sql` in Supabase. The second migration creates:
+- `user_item_progress`: per-item spaced repetition, mastery score, streaks and mistakes;
+- `answer_events`: append-only answer history for analytics and skill estimation;
+- `learning_sessions`: persistent session state, queue, pause/resume and counters;
+- `user_skill_levels`: independent CEFR estimates for vocabulary, phrases, grammar, listening and speaking.
+
+The legacy `user_progress` table is not dropped or modified by this migration. New database helpers are available in `db.py`; the existing bot lesson flow will be switched to the new tables in a later integration stage after the catalogue is validated.
+
 ## Optional local AI conversation tutor (LM Studio Bionic)
 
 The bot can use LM Studio Bionic as an optional English conversation tutor. The bot and Bionic should run on the same PC. Bionic exposes an OpenAI-compatible local API; in Bionic, enable the Local Server / Local API server and note its address and port. The default configured address is `http://127.0.0.1:1234/v1`, but use the exact address shown by your Bionic installation.
