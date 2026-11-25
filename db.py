@@ -250,6 +250,14 @@ def get_published_learning_items(item_type: str | None = None, level: str | None
 
 
 
+
+def get_published_learning_courses() -> list[dict]:
+    return (
+        supabase.table("learning_courses").select("*")
+        .eq("status", "published").order("title").execute().data or []
+    )
+
+
 def get_all_published_learning_items(page_size: int = 500) -> list[dict]:
     """Fetch the complete published catalogue in bounded pages."""
     page_size = max(50, min(int(page_size), 1000))
