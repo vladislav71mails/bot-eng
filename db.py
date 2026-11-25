@@ -251,7 +251,14 @@ def get_published_learning_items(item_type: str | None = None, level: str | None
 
 def get_published_learning_items_by_ids(item_ids: list[int]) -> list[dict]:
     """Load a saved session queue without exposing draft or archived catalogue items."""
-    clean_ids = list(dict.fromkeys(int(item_id) for item_id in item_ids if int(item_id) > 0))
+    clean_ids = []
+    for value in item_ids:
+        try:
+            item_id = int(value)
+        except (TypeError, ValueError):
+            continue
+        if item_id > 0 and item_id not in clean_ids:
+            clean_ids.append(item_id)
     if not clean_ids:
         return []
     return (
