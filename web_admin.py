@@ -534,6 +534,20 @@ def learning_items():
         if status not in LEARNING_STATUSES:
             return jsonify(error="Неизвестный статус"), 400
         query = query.eq("status", status)
+    level = request.args.get("level", "").strip().upper()
+    if level:
+        if level not in LEARNING_LEVELS:
+            return jsonify(error="Неизвестный уровень"), 400
+        query = query.eq("level", level)
+    category = request.args.get("category", "").strip()
+    if category:
+        query = query.eq("category", category)
+    course_id = request.args.get("course_id", "").strip()
+    if course_id:
+        try:
+            query = query.eq("course_id", int(course_id))
+        except ValueError:
+            return jsonify(error="Некорректный ID курса"), 400
     if search:
         pattern = f"%{search}%"
         query = query.or_(f"title.ilike.{pattern},body.ilike.{pattern},translation.ilike.{pattern},category.ilike.{pattern},topic.ilike.{pattern}")
