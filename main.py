@@ -169,9 +169,11 @@ def _new_catalogue_render(session):
     body = html_escape(str(item.get("body") or ""), quote=False)
     text = f"Материал {session['total_answered']+1} · {item.get('level','A1')} · {kind}\n\n"
     text += (f"Как переводится: <b>{title}</b>?" if kind in ("word","phrase") else f"<b>{title}</b>\n\n{body}")
+    content = item.get("content") if isinstance(item.get("content"),dict) else {}
+    question = str(content.get("question") or content.get("prompt") or "").strip()
+    if question: text += f"\n\n❓ {html_escape(question,quote=False)}"
     if item.get("translation"): text += f"\n\nПеревод: {html_escape(str(item['translation']),quote=False)}"
     if item.get("example"): text += f"\nПример: {html_escape(str(item['example']),quote=False)}"
-    content = item.get("content") if isinstance(item.get("content"),dict) else {}
     choices = content.get("options") if isinstance(content.get("options"),list) else []
     correct = str(content.get("correct_answer") or item.get("translation") or "")
     if not choices and correct: choices = make_choices(item, session["catalogue"])
