@@ -260,7 +260,7 @@ async def tg_new_catalogue_action(cb: CallbackQuery):
     except (IndexError,ValueError):
         await cb.answer("Ответ устарел"); return
     content=item.get("content") if isinstance(item.get("content"),dict) else {}
-    expected=str(study_session.get("current_expected_answer") or content.get("correct_answer") or item.get("translation") or "")
+    expected=str(session.get("current_expected_answer") or content.get("correct_answer") or item.get("translation") or "")
     correct=(answer.casefold()==expected.casefold()) if action=="answer" else True
     skill=skill_for_item(item)
     db.record_learning_item_answer(session["user_id"],item["id"],skill,correct,answer,expected,session.get("session_id"))
@@ -672,7 +672,7 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
         except (IndexError,ValueError):
             bot.answer_callback_query(query_id=query_id,text="Ответ устарел"); return
         content=item.get("content") if isinstance(item.get("content"),dict) else {}
-        expected=str(content.get("correct_answer") or item.get("translation") or "")
+        expected=str(session.get("current_expected_answer") or content.get("correct_answer") or item.get("translation") or "")
         correct=answer.casefold()==expected.casefold() if action=="answer" else True
         skill=skill_for_item(item)
         db.record_learning_item_answer(session["user_id"],item["id"],skill,correct,answer,expected,session.get("session_id"))
