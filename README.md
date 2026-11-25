@@ -63,6 +63,32 @@ Before using the new catalogue, make a Supabase backup and ensure `migration-das
 The web panel supports creating, editing, searching, filtering by type, publishing, saving drafts, and archiving learning items. Archiving is a soft status change; it does not physically delete the row. Only published materials should be made available to learner-facing lesson selection in the next bot integration stage. The Telegram and VK learner menus now launch the unified catalogue engine. New answers, spaced repetition, adaptive skill estimates and persistent sessions are written to the new learning tables; the legacy word tables remain intact as a backup and for account continuity.
 
 
+## Current bot experience
+
+The primary Telegram and VK menus now use the unified learning catalogue: mixed lessons, words, phrases, listening, dialogues, grammar, thematic courses, exams, statistics, conversation practice, reminders and settings. New lesson sessions are stored in `learning_sessions`; answers update `answer_events` and `user_item_progress`; per-skill CEFR estimates are recalculated as enough answers accumulate. Paused sessions, including pending typed-answer exercises, can be resumed after a bot restart.
+
+The exam choices are based on actual learner history: today, the last 7 days, the last 14 days, or every published catalogue item. Scoped exams include items with answer events in the selected time window, not merely items that were recently created. Completed exam scores are saved in `exam_attempts`.
+
+For multiple-choice exercises, put authored options and the correct answer in the material's JSON field, for example:
+
+```json
+{
+  "question": "What did the speaker say?",
+  "options": ["Option A", "Option B", "Option C"],
+  "correct_answer": "Option B"
+}
+```
+
+For a free-text task, provide `question` and `correct_answer` without `options`. The bot asks the learner to type the answer. Text comparison is exact apart from letter case and surrounding whitespace; for open-ended conversation practice use the separately configured AI tutor.
+
+Before starting the new bot flow, back up Supabase and apply the migrations in this order:
+1. `migration-dashboard-v2.sql`
+2. `migration-learning-catalogue.sql`
+3. `migration-learning-courses.sql`
+4. `migration-learning-progress.sql`
+
+If the legacy reminder columns have not already been created, also apply `migration-smart-review-reminders.sql` once. Do not apply the same migration repeatedly unless it is explicitly written to be repeatable. The learning migrations preserve the old dictionary, users, account links and legacy progress; they do not reset or delete them.
+
 ## Learning progress and adaptive skill model
 
 Apply the learning migrations in this order after making a Supabase backup: `migration-dashboard-v2.sql` → `migration-learning-catalogue.sql` → `migration-learning-courses.sql` → `migration-learning-progress.sql`. The second migration creates:
