@@ -20,6 +20,15 @@ class LessonEngineTests(unittest.TestCase):
         self.assertEqual({row["id"] for row in chosen}, {1, 2, 3, 4, 5})
         self.assertEqual(len({row["_skill"] for row in chosen}), 5)
 
+    def test_exam_includes_published_items_above_adaptive_level(self):
+        items = self.items + [
+            {"id": 7, "item_type": "grammar", "title": "Advanced", "body": "Advanced", "level": "C1", "status": "published"}
+        ]
+        levels = [{"skill": "grammar", "cefr_level": "A1"}]
+        chosen = select_items(items, skill_levels=levels, limit=20, session_type="exam", rng=random.Random(1))
+        self.assertIn(7, {row["id"] for row in chosen})
+        self.assertNotIn(6, {row["id"] for row in chosen})
+
     def test_draft_is_never_selected(self):
         chosen = select_items(self.items, limit=10, rng=random.Random(1))
         self.assertNotIn(6, {row["id"] for row in chosen})
