@@ -268,6 +268,37 @@ def get_all_published_learning_items(page_size: int = 500) -> list[dict]:
     return rows
 
 
+
+def get_recently_studied_item_ids(user_id: str, period: str, timezone_name: str = "Europe/Berlin") -> list[int]:
+    """Return catalogue item IDs answered by this learner in the selected exam window."""
+    from zoneinfo import ZoneInfo
+    if period not in {"today", "week", "two_weeks"}:
+        raise ValueError("Unsupported recent-study period")
+    try:
+        zone = ZoneInfo(timezone_name)
+    except Exception:
+        zone = ZoneInfo("Europe/Berlin")
+    now = datetime.now(zone)
+    if period == "today":
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    else:
+        start = now - timedelta(days=7 if period == "week" else 14)
+    rows = (
+        supabase.table("answer_events").select("item_id")
+        .eq("user_id", user_id).gte("created_at", start.astimezone(timezone.utc).isoformat())
+        .order("created_at", desc=True).limit(2000).execute().data or []
+    )
+    ids = []
+    for row in rows:
+        try:
+            item_id = int(row.get("item_id"))
+        except (TypeError, ValueError):
+            continue
+        if item_id not in ids:
+            ids.append(item_id)
+    return ids
+
+
 def start_persistent_learning_session(
     user_id: str, platform: str, session_type: str, runtime_session: dict
 ) -> dict:
