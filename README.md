@@ -21,6 +21,19 @@ WEB_HTTPS_ONLY=false
 4. For smart review and reminders, back up the database and then run `migration-smart-review-reminders.sql`. It adds `last_review_at` to progress and reminder preferences to users; existing progress and users are preserved.
 5. Start with `python web_admin.py` and open `http://127.0.0.1:5050`.
 
+### Redesigned admin workspace
+
+The local admin UI is organized into a workspace with dedicated sections: overview, courses, words, phrases, dialogues, listening, grammar, import/export, AI settings and legacy dictionary reference. The unified catalogue pages share a single editor and support filtering by search, CEFR level, publication status and course. Course records can be created, edited and published/unpublished; catalogue categories are managed separately.
+
+The unified catalogue supports JSON package import using the `english-learning-catalogue-v1` envelope (`course` metadata plus an `items` array), with a server-side preview before insertion. Duplicate detection uses item type plus normalized title. Imported content is always saved as **draft**, and existing records are never overwritten. The export endpoint downloads courses, categories and all catalogue items (including drafts and archived entries) as one JSON backup. The legacy `words` table has its own separate export.
+
+New admin endpoints:
+- `GET /api/dashboard/summary`
+- `POST /api/learning-items/import/preview` and `POST /api/learning-items/import`
+- `GET /api/learning-items/export`
+- `PUT /api/courses/<id>`
+- `GET /api/learning-items` supports `type`, `status`, `level`, `category`, `course_id` and `q` filters.
+
 ### Panel features
 
 - Add, edit and delete vocabulary entries.
