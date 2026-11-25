@@ -60,7 +60,7 @@ The admin panel now has a separate **Единый каталог учебных 
 
 Before using the new catalogue, make a Supabase backup and ensure `migration-dashboard-v2.sql` has been applied (it provides the `words.category` and `words.example_translation` columns used by the import). Then run `migration-learning-catalogue.sql` once in the Supabase SQL Editor. This additive migration creates `learning_items`, adds indexes and an update timestamp trigger, and copies existing vocabulary rows into the catalogue as published word items. It does not delete or rewrite `words`, `user_progress`, users, or account links. Existing words are initially labelled A1 as a temporary import default; review and adjust their levels in the panel before relying on them for level-based lessons.
 
-The web panel supports creating, editing, searching, filtering by type, publishing, saving drafts, and archiving learning items. Archiving is a soft status change; it does not physically delete the row. Only published materials should be made available to learner-facing lesson selection in the next bot integration stage. The Telegram and VK learner menus now launch the unified catalogue engine. New answers, spaced repetition, adaptive skill estimates and persistent sessions are written to the new learning tables; the legacy word tables remain intact as a backup and for account continuity.
+The web panel supports creating, editing, searching, filtering by type, publishing, saving drafts, and archiving learning items. Archiving is a soft status change; it does not physically delete the row. Only published materials are available to learner-facing lessons and exams. The Telegram and VK learner menus now launch the unified catalogue engine. New answers, spaced repetition, adaptive skill estimates and persistent sessions are written to the new learning tables; the legacy word tables remain intact as a backup and for account continuity.
 
 
 ## Current bot experience
@@ -97,7 +97,7 @@ Apply the learning migrations in this order after making a Supabase backup: `mig
 - `learning_sessions`: persistent session state, queue, pause/resume and counters;
 - `user_skill_levels`: independent CEFR estimates for vocabulary, phrases, grammar, listening and speaking.
 
-The legacy `user_progress` table is not dropped or modified by this migration. New database helpers are available in `db.py`; the existing bot lesson flow will be switched to the new tables in a later integration stage after the catalogue is validated.
+The legacy `user_progress` table is not dropped or modified by this migration. The primary Telegram and VK learning flow now writes to these new tables. The legacy `user_progress` table remains untouched.
 
 ## Optional local AI conversation tutor (LM Studio Bionic)
 
