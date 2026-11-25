@@ -6,7 +6,13 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-supabase: Client = create_client(os.getenv("SUPABASE_URL"), os.getenv("SUPABASE_KEY"))
+# Bot runs only on the trusted server, so it must use the server-side key
+# to access tables protected by RLS. Never expose this key to clients or browsers.
+_supabase_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_KEY")
+if not _supabase_key:
+    raise RuntimeError("Set SUPABASE_SERVICE_ROLE_KEY (recommended) or SUPABASE_KEY in .env")
+
+supabase: Client = create_client(os.getenv("SUPABASE_URL"), _supabase_key)
 
 
 def get_or_create_user(platform: str, external_id: str | int) -> dict:
