@@ -19,7 +19,7 @@ WEB_HTTPS_ONLY=false
 
 3. Run `migration-dashboard-v2.sql` once in the Supabase SQL Editor. It adds the translated-example and category fields if they are missing and creates lookup indexes. It does not delete existing data.
 4. For smart review and reminders, back up the database and then run `migration-smart-review-reminders.sql`. It adds `last_review_at` to progress and reminder preferences to users; existing progress and users are preserved.
-4. Start with `python web_admin.py` and open `http://127.0.0.1:5050`.
+5. Start with `python web_admin.py` and open `http://127.0.0.1:5050`.
 
 ### Panel features
 
