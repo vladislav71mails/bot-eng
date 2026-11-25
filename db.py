@@ -40,42 +40,61 @@ def is_linked(user: dict) -> bool:
     return bool(user.get("tg_id") and user.get("vk_id"))
 
 
-def _merge_progress(source_user_id: str, target_user_id: str):
-    """Merge progress without losing spaced-repetition timestamps."""
+def _merge_catalogue_progress(source_user_id: str, target_user_id: str):
+    """Move/merge all new-catalogue progress before deleting a temporary linked user."""
     if source_user_id == target_user_id:
         return
 
-    src_rows = supabase.table("user_progress").select("*").eq("user_id", source_user_id).execute().data or []
-    tgt_rows = supabase.table("user_progress").select("*").eq("user_id", target_user_id).execute().data or []
-    tgt_map = {r["word_id"]: r for r in tgt_rows}
-
-    for source in src_rows:
-        word_id = source["word_id"]
-        if word_id not in tgt_map:
-            supabase.table("user_progress").update({
-                "user_id": target_user_id
-            }).eq("id", source["id"]).execute()
+    source_rows = supabase.table("user_item_progress").select("*").eq("user_id", source_user_id).execute().data or []
+    target_rows = supabase.table("user_item_progress").select("*").eq("user_id", target_user_id).execute().data or []
+    target_by_item = {int(row["item_id"]): row for row in target_rows}
+    for source in source_rows:
+        item_id = int(source["item_id"])
+        target = target_by_item.get(item_id)
+        if not target:
+            supabase.table("user_item_progress").update({"user_id": target_user_id}).eq("id", source["id"]).execute()
             continue
-
-        target = tgt_map[word_id]
-        merged_streak = max(target.get("correct_streak") or 0, source.get("correct_streak") or 0)
-        merged_mistakes = (target.get("mistakes_count") or 0) + (source.get("mistakes_count") or 0)
-        merged_in_pool = bool(target.get("in_mistakes_pool") or source.get("in_mistakes_pool"))
-
-        next_values = [value for value in (target.get("next_review"), source.get("next_review")) if value]
-        merged_next_review = min(next_values, key=_progress_datetime) if next_values else None
-        last_values = [value for value in (target.get("last_review_at"), source.get("last_review_at")) if value]
-        merged_last_review = max(last_values, key=_progress_datetime) if last_values else None
-
-        supabase.table("user_progress").update({
-            "correct_streak": merged_streak,
-            "mistakes_count": merged_mistakes,
-            "in_mistakes_pool": merged_in_pool,
-            "next_review": merged_next_review,
-            "last_review_at": merged_last_review,
+        next_values = [v for v in (target.get("next_review"), source.get("next_review")) if v]
+        last_values = [v for v in (target.get("last_review_at"), source.get("last_review_at")) if v]
+        supabase.table("user_item_progress").update({
+            "correct_streak": max(int(target.get("correct_streak") or 0), int(source.get("correct_streak") or 0)),
+            "mistakes_count": int(target.get("mistakes_count") or 0) + int(source.get("mistakes_count") or 0),
+            "mastery_score": max(int(target.get("mastery_score") or 0), int(source.get("mastery_score") or 0)),
+            "in_mistakes_pool": bool(target.get("in_mistakes_pool") or source.get("in_mistakes_pool")),
+            "total_attempts": int(target.get("total_attempts") or 0) + int(source.get("total_attempts") or 0),
+            "correct_answers": int(target.get("correct_answers") or 0) + int(source.get("correct_answers") or 0),
+            "next_review": min(next_values, key=_progress_datetime) if next_values else None,
+            "last_review_at": max(last_values, key=_progress_datetime) if last_values else None,
         }).eq("id", target["id"]).execute()
+        supabase.table("user_item_progress").delete().eq("id", source["id"]).execute()
 
-        supabase.table("user_progress").delete().eq("id", source["id"]).execute()
+    source_levels = supabase.table("user_skill_levels").select("*").eq("user_id", source_user_id).execute().data or []
+    target_levels = supabase.table("user_skill_levels").select("*").eq("user_id", target_user_id).execute().data or []
+    target_by_skill = {row["skill"]: row for row in target_levels}
+    level_order = {"A1": 1, "A2": 2, "B1": 3, "B2": 4, "C1": 5, "C2": 6}
+    for source in source_levels:
+        target = target_by_skill.get(source["skill"])
+        if not target:
+            supabase.table("user_skill_levels").update({"user_id": target_user_id}).eq("id", source["id"]).execute()
+            continue
+        best_level = max((target.get("cefr_level") or "A1", source.get("cefr_level") or "A1"), key=lambda x: level_order.get(x, 1))
+        supabase.table("user_skill_levels").update({
+            "cefr_level": best_level,
+            "confidence": max(float(target.get("confidence") or 0), float(source.get("confidence") or 0)),
+            "sample_count": int(target.get("sample_count") or 0) + int(source.get("sample_count") or 0),
+        }).eq("id", target["id"]).execute()
+        supabase.table("user_skill_levels").delete().eq("id", source["id"]).execute()
+
+    for table in ("answer_events", "learning_sessions", "exam_attempts"):
+        supabase.table(table).update({"user_id": target_user_id}).eq("user_id", source_user_id).execute()
+
+    source_settings = supabase.table("user_settings").select("*").eq("user_id", source_user_id).execute().data or []
+    target_settings = supabase.table("user_settings").select("user_id").eq("user_id", target_user_id).execute().data or []
+    if source_settings:
+        if target_settings:
+            supabase.table("user_settings").delete().eq("user_id", source_user_id).execute()
+        else:
+            supabase.table("user_settings").update({"user_id": target_user_id}).eq("user_id", source_user_id).execute()
 
 
 def link_tg_by_code(tg_user_id: int, code: str) -> tuple[bool, str]:
@@ -119,7 +138,7 @@ def link_tg_by_code(tg_user_id: int, code: str) -> tuple[bool, str]:
     supabase.table("users").update(target_update).eq("id", target_user["id"]).execute()
 
     if temp_tg_user:
-        _merge_progress(temp_tg_user["id"], target_user["id"])
+        _merge_catalogue_progress(temp_tg_user["id"], target_user["id"])
         supabase.table("users").delete().eq("id", temp_tg_user["id"]).execute()
 
     return True, "Аккаунт успешно привязан! Теперь прогресс в Telegram и VK WorkSpace общий."
