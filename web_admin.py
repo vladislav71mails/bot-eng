@@ -752,6 +752,43 @@ def import_learning_items():
             seen.add(key_title)
             accepted.append(row)
 
+        category_id_map = {}
+        for category in payload.get("categories", []) if isinstance(payload, dict) else []:
+            if not isinstance(category, dict) or not str(category.get("name") or "").strip():
+                continue
+            name = str(category["name"]).strip()[:80]
+            found = db.table("learning_categories").select("id").eq("name", name).limit(1).execute().data or []
+            if found:
+                category_id_map[category.get("id")] = found[0]["id"]
+            else:
+                created = db.table("learning_categories").insert({
+                    "name": name, "description": str(category.get("description") or "")[:1000]
+                }).execute().data or []
+                if created:
+                    category_id_map[category.get("id")] = created[0]["id"]
+
+        course_id_map = {}
+        course_records = payload.get("course_records", []) if isinstance(payload, dict) else []
+        for course_record in course_records:
+            if not isinstance(course_record, dict) or not str(course_record.get("title") or "").strip():
+                continue
+            title = str(course_record["title"]).strip()[:200]
+            found = db.table("learning_courses").select("id").eq("title", title).limit(1).execute().data or []
+            if found:
+                new_id = found[0]["id"]
+            else:
+                level = str(course_record.get("level") or "A1").upper()
+                if level not in LEARNING_LEVELS:
+                    level = "A1"
+                category_id = category_id_map.get(course_record.get("category_id"))
+                created = db.table("learning_courses").insert({
+                    "title": title, "description": str(course_record.get("description") or "")[:4000],
+                    "level": level, "status": "draft", "category_id": category_id
+                }).execute().data or []
+                new_id = created[0]["id"] if created else None
+            if new_id is not None:
+                course_id_map[course_record.get("id")] = new_id
+
         course_id = None
         course = payload.get("course") if isinstance(payload, dict) else None
         if isinstance(course, dict) and str(course.get("title") or "").strip():
@@ -772,11 +809,13 @@ def import_learning_items():
 
         valid_course_ids = {x["id"] for x in (db.table("learning_courses").select("id").execute().data or [])}
         for row in accepted:
-            if row["course_id"] is None and course_id is not None:
+            original_course_id = row["course_id"]
+            if original_course_id in course_id_map:
+                row["course_id"] = course_id_map[original_course_id]
+            elif original_course_id is None and course_id is not None:
                 row["course_id"] = course_id
-            if row["course_id"] not in (None, "") and row["course_id"] not in valid_course_ids:
+            elif row["course_id"] not in valid_course_ids:
                 row["course_id"] = None
-            # Imported packages always enter as drafts; publishing is a deliberate admin action.
             row["status"] = "draft"
 
         inserted = 0
@@ -784,7 +823,8 @@ def import_learning_items():
             result = db.table("learning_items").insert(accepted[offset:offset+100]).execute()
             inserted += len(result.data or [])
         return jsonify(inserted=inserted, duplicates=duplicates, invalid=invalid,
-                       received=len(records), skipped=len(duplicates)+len(invalid), course_id=course_id)
+                       received=len(records), skipped=len(duplicates)+len(invalid), course_id=course_id,
+                       imported_courses=len(course_id_map))
     except Exception:
         app.logger.exception("Could not import learning catalogue")
         return jsonify(error="Импорт не выполнен. Проверь SQL-миграции и связи курсов."), 503
