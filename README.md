@@ -76,4 +76,4 @@ Set the existing Telegram/VK/Supabase environment variables from `.env.example`,
 
 Do not commit `.env`. If secrets were ever committed to Git history or shared in chat, rotate them. Never paste real credentials into issues or messages.
 
-This is an incremental upgrade, not a deployment. Test against a backup Supabase project before using it with production vocabulary. The in-memory login rate limiter is intended for this single-process local panel, not as a replacement for a reverse proxy or production-grade rate limiter.
+The GitHub Actions workflow checks Python syntax and the dashboard's inline JavaScript syntax on pushes to this feature branch. This is an incremental upgrade, not a deployment. Test against a backup Supabase project before using it with production vocabulary. The in-memory login rate limiter is intended for this single-process local panel, not as a replacement for a reverse proxy or production-grade rate limiter.
