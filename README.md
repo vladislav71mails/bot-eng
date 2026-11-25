@@ -27,6 +27,7 @@ WEB_HTTPS_ONLY=false
 - Store the Russian translation of the English example in `example_translation`.
 - Assign categories (for example `phrasal verbs`, `work`, `travel`, `everyday`); categories are created simply by typing a new name.
 - Search phrase, pronunciation, translation, examples and category on the server; browse results in pages of 50 and filter by category.
+- Admin login is rate-limited (5 failed attempts per 15 minutes per client IP); authenticated sessions expire after 8 hours and requests are limited to 2 MB.
 - Export the complete dictionary as a UTF-8 JSON backup.
 - Select multiple phrases and assign a category in one operation.
 - Rename a category across the whole dictionary without editing each phrase.
@@ -57,7 +58,7 @@ Keep the panel bound to `127.0.0.1`; do not expose it publicly without HTTPS and
 
 The bot prioritizes words whose `next_review` time has arrived, then new words. When the learner has caught up on new material, it brings back previously studied words, starting with the least recently reviewed. The dedicated **🔁 Повторить старые слова** mode (or Telegram `/review`) practices words with existing progress only.
 
-Correct answers gradually extend the interval (12 hours, 1 day, 3 days, 7 days, 14 days, then 30 days). A wrong answer resets the correct streak, adds the word to the mistakes pool and schedules another attempt after 10 minutes. This is a lightweight SM-2-inspired schedule rather than a claim of a scientifically calibrated model.
+Correct answers gradually extend the interval (12 hours, 1 day, 3 days, 7 days, 14 days, then 30 days). Multiple-choice distractors are unique, and answer callbacks are checked against the active question and its actual options so stale buttons cannot record an answer for a different word. Account linking also preserves review timestamps and reminder preferences when progress is merged. A wrong answer resets the correct streak, adds the word to the mistakes pool and schedules another attempt after 10 minutes. This is a lightweight SM-2-inspired schedule rather than a claim of a scientifically calibrated model.
 
 Daily reminders are opt-in:
 - Telegram: `/reminder 19:00 Europe/Berlin`
@@ -75,4 +76,4 @@ Set the existing Telegram/VK/Supabase environment variables from `.env.example`,
 
 Do not commit `.env`. If secrets were ever committed to Git history or shared in chat, rotate them. Never paste real credentials into issues or messages.
 
-This is an incremental upgrade, not a deployment. Test against a backup Supabase project before using it with production vocabulary.
+This is an incremental upgrade, not a deployment. Test against a backup Supabase project before using it with production vocabulary. The in-memory login rate limiter is intended for this single-process local panel, not as a replacement for a reverse proxy or production-grade rate limiter.
