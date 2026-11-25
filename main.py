@@ -242,9 +242,12 @@ async def tg_new_learning_menu(cb: CallbackQuery):
         session=_new_catalogue_resume(user["id"],"tg")
         if not session: await cb.message.answer("Нет сохранённого занятия для продолжения."); return
     elif action=="stats":
-        levels=db.get_user_skill_levels(user["id"]); names={"vocabulary":"Слова","phrases":"Фразы","grammar":"Грамматика","listening":"Аудирование","speaking":"Разговорная практика"}
+        levels=db.get_user_skill_levels(user["id"]); stats=db.get_learning_statistics(user["id"])
+        names={"vocabulary":"Слова","phrases":"Фразы","grammar":"Грамматика","listening":"Аудирование","speaking":"Разговорная практика"}
         rows=[f"{names.get(x['skill'],x['skill'])}: <b>{x['cefr_level']}</b> · уверенность {round(float(x.get('confidence') or 0))}%" for x in levels]
-        await cb.message.answer("📊 <b>Уровни навыков</b>\n\n"+("\n".join(rows) if rows else "Пока нет данных — начни занятия."),parse_mode="HTML"); return
+        summary=f"Ответов: {stats['attempts']} · правильных: {stats['accuracy']}%\\nОсвоено материалов: {stats['mastered_items']} · в работе над ошибками: {stats['mistakes_items']}"
+        exams=[f"{'✅' if e.get('passed') else '❌'} {e.get('period')}: {e.get('correct_answers',0)}/{e.get('total_questions',0)}" for e in stats["exams"]]
+        await cb.message.answer("📊 <b>Статистика обучения</b>\\n\\n"+summary+"\\n\\n<b>Уровни навыков</b>\\n"+("\\n".join(rows) if rows else "Пока нет данных по уровням.")+"\\n\\n<b>Последние экзамены</b>\\n"+("\\n".join(exams) if exams else "Экзаменов пока нет."),parse_mode="HTML"); return
     elif action=="talk":
         if ai_tutor.get_settings()["enabled"]: AI_TUTOR_SESSIONS[key]=[]; await cb.message.answer("🗣 Диалог начат. Пиши по-английски; /stop_talk — выход.")
         else: await cb.message.answer("Включи локального AI-собеседника в веб-панели.")
@@ -791,8 +794,11 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
             session=_new_catalogue_resume(user["id"],"vk")
             if not session: bot.answer_callback_query(query_id=query_id,text="Нет сохранённого занятия",show_alert=True); return
         elif action=="stats":
-            levels=db.get_user_skill_levels(user["id"]); body="\n".join(f"{x['skill']}: {x['cefr_level']} ({round(float(x.get('confidence') or 0))}%)" for x in levels) or "Пока нет данных."
-            bot.answer_callback_query(query_id=query_id,text="Статистика"); bot.send_text(chat_id=chat_id,text="📊 Уровни навыков\n"+body); return
+            levels=db.get_user_skill_levels(user["id"]); stats=db.get_learning_statistics(user["id"])
+            body="\\n".join(f"{x['skill']}: {x['cefr_level']} ({round(float(x.get('confidence') or 0))}%)" for x in levels) or "Пока нет данных."
+            exams="\\n".join(f"{'PASS' if e.get('passed') else 'FAIL'} {e.get('period')}: {e.get('correct_answers',0)}/{e.get('total_questions',0)}" for e in stats["exams"]) or "Экзаменов пока нет."
+            summary=f"Ответов: {stats['attempts']} · правильных: {stats['accuracy']}%\\nОсвоено: {stats['mastered_items']} · ошибки: {stats['mistakes_items']}"
+            bot.answer_callback_query(query_id=query_id,text="Статистика"); bot.send_text(chat_id=chat_id,text="📊 Статистика обучения\\n"+summary+"\\n\\nУровни навыков\\n"+body+"\\n\\nПоследние экзамены\\n"+exams); return
         elif action=="talk":
             if ai_tutor.get_settings()["enabled"]: AI_TUTOR_SESSIONS[f"vk:{chat_id}"]=[]; bot.send_text(chat_id=chat_id,text="Диалог начат. Пиши по-английски; выход: стоп диалог.")
             else: bot.send_text(chat_id=chat_id,text="Включи AI-собеседника в веб-панели.")
