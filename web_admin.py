@@ -598,6 +598,218 @@ def archive_learning_item(item_id):
     return jsonify(ok=True, item=result.data[0])
 
 
+
+
+def normalize_learning_title(item_type, title):
+    return (str(item_type or "").strip().casefold(), normalize_phrase(title))
+
+
+def learning_items_from_payload(payload):
+    if isinstance(payload, dict):
+        records = payload.get("items")
+        if records is None and isinstance(payload.get("learning_items"), list):
+            records = payload["learning_items"]
+    else:
+        records = payload
+    return records if isinstance(records, list) else None
+
+
+@app.get("/api/dashboard/summary")
+@auth
+def dashboard_summary():
+    error = ready()
+    if error:
+        return error
+    try:
+        items = db.table("learning_items").select("id,item_type,status").execute().data or []
+        courses = db.table("learning_courses").select("id,status").execute().data or []
+        categories = db.table("learning_categories").select("id").execute().data or []
+        counts = {"total": len(items), "draft": 0, "published": 0, "archived": 0,
+                  "by_type": {}, "courses": len(courses), "categories": len(categories)}
+        for item in items:
+            counts[item.get("status", "draft")] = counts.get(item.get("status", "draft"), 0) + 1
+            kind = item.get("item_type", "unknown")
+            counts["by_type"][kind] = counts["by_type"].get(kind, 0) + 1
+        counts["published_courses"] = sum(1 for c in courses if c.get("status") == "published")
+        return jsonify(counts)
+    except Exception:
+        app.logger.exception("Could not load dashboard summary")
+        return jsonify(error="Не удалось загрузить сводку каталога. Проверь SQL-миграции."), 503
+
+
+@app.get("/api/learning-items/export")
+@auth
+def export_learning_items():
+    error = ready()
+    if error:
+        return error
+    try:
+        items = db.table("learning_items").select("*").order("id").execute().data or []
+        courses = db.table("learning_courses").select("*").order("id").execute().data or []
+        categories = db.table("learning_categories").select("*").order("id").execute().data or []
+        payload = {
+            "format": "english-learning-catalogue-v1",
+            "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "course_records": courses,
+            "categories": categories,
+            "items": items,
+        }
+        return Response(json.dumps(payload, ensure_ascii=False, indent=2), mimetype="application/json",
+                        headers={"Content-Disposition": 'attachment; filename="english_learning_catalogue_backup.json"'})
+    except Exception:
+        app.logger.exception("Could not export learning catalogue")
+        return jsonify(error="Не удалось экспортировать каталог"), 503
+
+
+@app.post("/api/learning-items/import/preview")
+@auth
+def preview_learning_import():
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    payload = request.get_json(silent=True)
+    records = learning_items_from_payload(payload)
+    if records is None:
+        return jsonify(error="Ожидается массив items в JSON-пакете"), 400
+    if len(records) > 2000:
+        return jsonify(error="За один импорт можно загрузить не более 2000 материалов"), 400
+    try:
+        existing_rows = db.table("learning_items").select("item_type,title").execute().data or []
+        seen = {normalize_learning_title(x.get("item_type"), x.get("title")) for x in existing_rows}
+        accepted, duplicates, invalid = [], [], []
+        for index, raw in enumerate(records, start=1):
+            row, issue = validate_learning_item(raw)
+            if issue:
+                invalid.append({"index": index, "error": issue})
+                continue
+            key_title = normalize_learning_title(row["item_type"], row["title"])
+            if key_title in seen:
+                duplicates.append({"index": index, "title": row["title"], "item_type": row["item_type"]})
+                continue
+            seen.add(key_title)
+            accepted.append(row)
+        course = payload.get("course") if isinstance(payload, dict) else None
+        course_info = None
+        if course is not None:
+            if not isinstance(course, dict) or not str(course.get("title") or "").strip():
+                invalid.append({"index": 0, "error": "Метаданные курса должны содержать title"})
+            else:
+                course_info = {"title": str(course.get("title")).strip()[:200],
+                               "description": str(course.get("description") or "")[:4000],
+                               "level": str(course.get("recommended_level") or course.get("level") or "A2").upper()}
+                if course_info["level"] not in LEARNING_LEVELS:
+                    invalid.append({"index": 0, "error": "Некорректный уровень курса"})
+        return jsonify(received=len(records), accepted=len(accepted), duplicates=duplicates,
+                       invalid=invalid, skipped=len(duplicates)+len(invalid), course=course_info)
+    except Exception:
+        app.logger.exception("Could not preview learning import")
+        return jsonify(error="Не удалось проверить пакет. Проверь структуру и наличие миграций."), 503
+
+
+@app.post("/api/learning-items/import")
+@auth
+def import_learning_items():
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    payload = request.get_json(silent=True)
+    records = learning_items_from_payload(payload)
+    if records is None:
+        return jsonify(error="Ожидается массив items в JSON-пакете"), 400
+    if len(records) > 2000:
+        return jsonify(error="За один импорт можно загрузить не более 2000 материалов"), 400
+    try:
+        existing_rows = db.table("learning_items").select("item_type,title").execute().data or []
+        seen = {normalize_learning_title(x.get("item_type"), x.get("title")) for x in existing_rows}
+        accepted, duplicates, invalid = [], [], []
+        for index, raw in enumerate(records, start=1):
+            row, issue = validate_learning_item(raw)
+            if issue:
+                invalid.append({"index": index, "error": issue})
+                continue
+            key_title = normalize_learning_title(row["item_type"], row["title"])
+            if key_title in seen:
+                duplicates.append({"index": index, "title": row["title"], "item_type": row["item_type"]})
+                continue
+            seen.add(key_title)
+            accepted.append(row)
+
+        course_id = None
+        course = payload.get("course") if isinstance(payload, dict) else None
+        if isinstance(course, dict) and str(course.get("title") or "").strip():
+            title = str(course["title"]).strip()[:200]
+            matches = db.table("learning_courses").select("id").eq("title", title).limit(1).execute().data or []
+            if matches:
+                course_id = matches[0]["id"]
+            else:
+                level = str(course.get("recommended_level") or course.get("level") or "A2").upper()
+                if level not in LEARNING_LEVELS:
+                    level = "A2"
+                created = db.table("learning_courses").insert({
+                    "title": title, "description": str(course.get("description") or "")[:4000],
+                    "level": level, "status": "draft", "category_id": None
+                }).execute().data or []
+                if created:
+                    course_id = created[0]["id"]
+
+        valid_course_ids = {x["id"] for x in (db.table("learning_courses").select("id").execute().data or [])}
+        for row in accepted:
+            if row["course_id"] is None and course_id is not None:
+                row["course_id"] = course_id
+            if row["course_id"] not in (None, "") and row["course_id"] not in valid_course_ids:
+                row["course_id"] = None
+            # Imported packages always enter as drafts; publishing is a deliberate admin action.
+            row["status"] = "draft"
+
+        inserted = 0
+        for offset in range(0, len(accepted), 100):
+            result = db.table("learning_items").insert(accepted[offset:offset+100]).execute()
+            inserted += len(result.data or [])
+        return jsonify(inserted=inserted, duplicates=duplicates, invalid=invalid,
+                       received=len(records), skipped=len(duplicates)+len(invalid), course_id=course_id)
+    except Exception:
+        app.logger.exception("Could not import learning catalogue")
+        return jsonify(error="Импорт не выполнен. Проверь SQL-миграции и связи курсов."), 503
+
+
+@app.put("/api/courses/<int:course_id>")
+@auth
+def update_learning_course(course_id):
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    raw = request.get_json(silent=True) or {}
+    row = {}
+    if "title" in raw:
+        row["title"] = str(raw.get("title") or "").strip()
+    if "description" in raw:
+        row["description"] = str(raw.get("description") or "").strip()
+    if "level" in raw:
+        row["level"] = str(raw.get("level") or "").upper()
+    if "status" in raw:
+        row["status"] = str(raw.get("status") or "").lower()
+    if not row or ("title" in row and (not row["title"] or len(row["title"]) > 200)):
+        return jsonify(error="Проверь название курса"), 400
+    if "description" in row and len(row["description"]) > 4000:
+        return jsonify(error="Описание слишком длинное"), 400
+    if row.get("level", "A1") not in LEARNING_LEVELS or row.get("status", "draft") not in LEARNING_STATUSES:
+        return jsonify(error="Некорректный уровень или статус"), 400
+    try:
+        result = db.table("learning_courses").update(row).eq("id", course_id).execute()
+        if not result.data:
+            return jsonify(error="Курс не найден"), 404
+        return jsonify(result.data[0])
+    except Exception:
+        app.logger.exception("Could not update learning course")
+        return jsonify(error="Не удалось обновить курс"), 409
+
+
 if __name__ == "__main__":
     if not password:
         print("Set WEB_ADMIN_PASSWORD in .env first")
