@@ -47,11 +47,12 @@ def format_word_card_plain(w: dict) -> str:
 
 
 def build_question(session: dict) -> tuple[dict, list[dict], bool]:
-    """Строит карточку знакомства или вопрос с вариантами перевода (слово или целая фраза)."""
+    """Build a study card or a multiple-choice question with unique answer options."""
     queue = session["queue"]
     current_word = queue[0]
     all_words = session["all_words"]
     mode = session["mode"]
+    session["answer_options"] = []
 
     if mode == "sprint" and current_word["id"] not in session["seen_cards"]:
         session["seen_cards"].add(current_word["id"])
@@ -61,16 +62,27 @@ def build_question(session: dict) -> tuple[dict, list[dict], bool]:
         ]
         return current_word, buttons, True
 
-    distractors = [w["translation"] for w in all_words if w["id"] != current_word["id"]]
-    wrong_options = random.sample(distractors, min(3, len(distractors)))
-    options = wrong_options + [current_word["translation"]]
+    correct = current_word["translation"]
+    unique_distractors = {}
+    for word in all_words:
+        if word["id"] == current_word["id"]:
+            continue
+        value = str(word.get("translation") or "").strip()
+        key = value.casefold()
+        if value and key != correct.strip().casefold():
+            unique_distractors.setdefault(key, value)
+    wrong_options = random.sample(
+        list(unique_distractors.values()),
+        min(3, len(unique_distractors)),
+    )
+    options = wrong_options + [correct]
     random.shuffle(options)
+    session["answer_options"] = options
 
     buttons = []
-    for idx, opt in enumerate(options):
-        is_right = 1 if opt == current_word["translation"] else 0
-        label = opt if len(opt) <= 60 else opt[:57] + "…"
-        buttons.append({"text": label, "cb": f"ans:{current_word['id']}:{is_right}:{idx}"})
+    for idx, option in enumerate(options):
+        label = option if len(option) <= 60 else option[:57] + "…"
+        buttons.append({"text": label, "cb": f"ans:{current_word['id']}:{idx}"})
 
     buttons.append({"text": "🔊 Произношение", "cb": f"audio:{current_word['id']}"})
     return current_word, buttons, False
@@ -328,16 +340,30 @@ async def tg_play_audio(cb: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("ans:"))
 async def tg_answer(cb: CallbackQuery):
-    _, word_id_str, is_right_str, _ = cb.data.split(":")
-    word_id = int(word_id_str)
-    is_right = is_right_str == "1"
+    parts = cb.data.split(":")
+    if len(parts) != 3:
+        await cb.answer("Некорректный ответ. Откройте /menu")
+        return
+    _, word_id_str, option_index_str = parts
     s_key = f"tg:{cb.from_user.id}"
     session = SESSIONS.get(s_key)
     if not session or not session["queue"]:
         await cb.answer("Сессия устарела. Нажмите /menu")
         return
-
-    current_word = session["queue"].pop(0)
+    current_word = session["queue"][0]
+    try:
+        word_id = int(word_id_str)
+        option_index = int(option_index_str)
+    except ValueError:
+        await cb.answer("Некорректный ответ")
+        return
+    options = session.get("answer_options") or []
+    if word_id != current_word["id"] or not (0 <= option_index < len(options)):
+        await cb.answer("Этот вопрос уже устарел. Дождитесь следующего.")
+        return
+    is_right = options[option_index] == current_word["translation"]
+    session["answer_options"] = []
+    session["queue"].pop(0)
     session["total_answered"] += 1
     db.record_answer(session["user_id"], word_id, is_right)
 
@@ -367,7 +393,6 @@ async def tg_answer(cb: CallbackQuery):
             extra = random.sample(session["all_words"], min(5, len(session["all_words"])))
             session["queue"].extend(extra)
 
-    # Небольшая пауза, чтобы пользователь успел увидеть результат, затем удаляем и идём дальше
     await asyncio.sleep(1.2)
     await tg_send_step(cb.message.chat.id, cb.from_user.id, s_key)
 
@@ -618,17 +643,26 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
 
     elif cb_data.startswith("ans:"):
         parts = cb_data.split(":")
-        if len(parts) < 3:
+        if len(parts) != 3:
             bot.answer_callback_query(query_id=query_id, text="Ошибка данных")
             return
-        word_id = int(parts[1])
-        is_right = parts[2] == "1"
+        try:
+            word_id, option_index = int(parts[1]), int(parts[2])
+        except ValueError:
+            bot.answer_callback_query(query_id=query_id, text="Ошибка данных")
+            return
         session = SESSIONS.get(s_key)
         if not session or not session["queue"]:
             bot.answer_callback_query(query_id=query_id, text="Напишите /start для меню")
             return
-
-        current_word = session["queue"].pop(0)
+        current_word = session["queue"][0]
+        options = session.get("answer_options") or []
+        if word_id != current_word["id"] or not (0 <= option_index < len(options)):
+            bot.answer_callback_query(query_id=query_id, text="Этот вопрос уже устарел")
+            return
+        is_right = options[option_index] == current_word["translation"]
+        session["answer_options"] = []
+        session["queue"].pop(0)
         session["total_answered"] += 1
         db.record_answer(session["user_id"], word_id, is_right)
 
@@ -655,6 +689,7 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
                 session["exam_mistakes"] += 1
                 extra = random.sample(session["all_words"], min(5, len(session["all_words"])))
                 session["queue"].extend(extra)
+
 
         time.sleep(0.5)
         vk_send_step(chat_id, s_key)
