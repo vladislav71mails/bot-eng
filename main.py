@@ -202,8 +202,7 @@ def _new_catalogue_render(session):
             text += f"\n\nℹ️ {usage}"
         session["answer_options"] = []
         session["current_expected_answer"] = str(item.get("translation") or "")
-        buttons = [("🔊 Прослушать произношение", f"catalogue:audio:{item['id']}"),
-                   ("🔁 Повторить карточку", f"catalogue:repeatcard:{item['id']}"),
+        buttons = [("🔊 Слушать / повторить", f"catalogue:audio:{item['id']}"),
                    ("➡️ Следующее слово", f"catalogue:donecard:{item['id']}")]
         buttons += [("⏸ Пауза", "catalogue:pause"), ("🏁 Завершить", "catalogue:finish"), ("↩️ Меню", "catalogue:menu")]
         return text, buttons
@@ -378,8 +377,20 @@ def _new_vk_show(chat_id,key):
     text,buttons=_new_catalogue_render(session)
     markup=[[{"text":t,"callbackData":c,"style":"base"}] for t,c in buttons]
     _new_catalogue_snapshot(session)
-    response = vk_bot.send_text(chat_id=chat_id,text=text.replace("<b>","").replace("</b>","").replace("<blockquote>","").replace("</blockquote>",""),inline_keyboard_markup=json.dumps(markup,ensure_ascii=False))
-    _vk_track_message(session, response)
+    plain_text = text.replace("<b>","").replace("</b>","").replace("<blockquote>","").replace("</blockquote>","")
+    previous_card_id = session.get("vk_card_message_id")
+    if previous_card_id:
+        try:
+            vk_bot.edit_text(chat_id, previous_card_id, plain_text)
+            return
+        except Exception as exc:
+            print(f"[VK] card edit failed, sending replacement: {exc}")
+            try:
+                vk_bot.delete_message(chat_id, previous_card_id)
+            except Exception:
+                pass
+    response = vk_bot.send_text(chat_id=chat_id,text=plain_text,inline_keyboard_markup=json.dumps(markup,ensure_ascii=False))
+    session["vk_card_message_id"] = _vk_message_id(response)
 
 
 @dp.callback_query(F.data.startswith("learn:"))
