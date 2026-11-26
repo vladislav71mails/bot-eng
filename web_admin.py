@@ -609,8 +609,19 @@ def dashboard_summary():
             start += 1000
             if start >= 50000:
                 raise ValueError("Catalogue summary safety limit is 50,000 items")
-        courses = db.table("learning_courses").select("id,status").execute().data or []
-        categories = db.table("learning_categories").select("id").execute().data or []
+        def fetch_summary_rows(table_name, columns):
+            rows, start = [], 0
+            while True:
+                batch = db.table(table_name).select(columns).order("id").range(start, start + 999).execute().data or []
+                rows.extend(batch)
+                if len(batch) < 1000:
+                    break
+                start += 1000
+                if start >= 50000:
+                    raise ValueError("Dashboard summary safety limit is 50,000 rows per table")
+            return rows
+        courses = fetch_summary_rows("learning_courses", "id,status")
+        categories = fetch_summary_rows("learning_categories", "id")
         counts = {"total": len(items), "draft": 0, "published": 0, "archived": 0,
                   "by_type": {}, "courses": len(courses), "categories": len(categories)}
         for item in items:
