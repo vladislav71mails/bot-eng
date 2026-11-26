@@ -385,19 +385,8 @@ def _new_vk_show(chat_id,key):
     markup=[[{"text":t,"callbackData":c,"style":"base"}] for t,c in buttons]
     _new_catalogue_snapshot(session)
     plain_text = _new_plain_text(text)
-    previous_card_id = session.get("vk_card_message_id")
-    if previous_card_id:
-        try:
-            vk_bot.edit_text(chat_id, previous_card_id, plain_text)
-            return
-        except Exception as exc:
-            print(f"[VK] card edit failed, sending replacement: {exc}")
-            try:
-                vk_bot.delete_message(chat_id, previous_card_id)
-            except Exception:
-                pass
     response = vk_bot.send_text(chat_id=chat_id,text=plain_text,inline_keyboard_markup=json.dumps(markup,ensure_ascii=False))
-    session["vk_card_message_id"] = _vk_message_id(response)
+    _vk_track_message(session, response)
 
 
 @dp.callback_query(F.data.startswith("learn:"))
