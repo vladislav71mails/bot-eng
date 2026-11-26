@@ -456,7 +456,7 @@ def learning_item_template(item_type):
     if item_type == "dialogue": item["content"] = {"speakers": ["Alex", "Sam"], "lines": [{"speaker": "Alex", "text": "How's it going?"}, {"speaker": "Sam", "text": "Pretty good, thanks."}], "comprehension_questions": [{"question": "How does Sam feel?", "correct_answer": "Pretty good"}]}
     elif item_type == "listening": item["content"] = {"transcript": "A short original listening text.", "questions": [{"question": "What is the main idea?", "options": ["A", "B", "C"], "correct_answer": "A"}]}
     elif item_type == "grammar": item["content"] = {"rule": "Explain the grammar point.", "structure": "Subject + verb", "common_mistakes": ["Example mistake"], "practice": [{"question": "Choose the correct form.", "options": ["is", "are"], "correct_answer": "is"}]}
-    else: item["content"] = {"part_of_speech": "noun" if item_type == "word" else "expression", "pronunciation": "", "register": "neutral", "collocations": [], "synonyms": [], "notes": ""}
+    else: item["content"] = {"part_of_speech": "noun" if item_type == "word" else "expression", "pronunciation": "", "pronunciation_ru": "", "pronunciation_note": "", "register": "neutral", "collocations": [], "synonyms": [], "notes": ""}
     payload = {"format": "english-learning-catalogue-v1", "items": [item]}
     return Response(json.dumps(payload, ensure_ascii=False, indent=2), mimetype="application/json", headers={"Content-Disposition": "attachment; filename=template_" + item_type + ".json"})
 
@@ -904,7 +904,7 @@ def export_learning_course(course_id):
 @app.get("/api/courses/template")
 @auth
 def learning_course_template():
-    payload = {"format": "english-learning-catalogue-v1", "course": {"title": "Course title", "description": "Course description and goals", "level": "A2", "category": "Daily Life"}, "items": [{"item_type": "word", "title": "figure out", "level": "A2", "status": "draft", "category": "Daily Life", "topic": "Problem solving", "body": "To understand or solve something", "translation": "разобраться, понять", "example": "I need to figure out what happened.", "example_translation": "Мне нужно разобраться, что произошло.", "content": {}, "tags": []}]}
+    payload = {"format":"english-learning-catalogue-v1","course":{"title":"Course title","description":"Course description and goals","level":"A2","category":"Daily Life"},"items":[{"item_type":"word","title":"figure out","level":"A2","status":"draft","category":"Daily Life","topic":"Problem solving","body":"To understand or solve something","translation":"разобраться, понять","example":"I need to figure out what happened.","example_translation":"Мне нужно разобраться, что произошло.","content":{"part_of_speech":"phrasal verb","pronunciation":"/ˈfɪɡjər aʊt/","pronunciation_ru":"фи́гэр аут","pronunciation_note":"Слова figure и out произносятся слитно, без паузы.","register":"neutral","collocations":["figure out a problem","figure out how"],"synonyms":["understand","solve"],"notes":""},"tags":[]}]}
     return Response(json.dumps(payload, ensure_ascii=False, indent=2), mimetype="application/json", headers={"Content-Disposition": "attachment; filename=course_template.json"})
 
 @app.get("/api/courses/<int:course_id>/items")
