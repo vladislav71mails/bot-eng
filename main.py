@@ -112,7 +112,7 @@ def _new_catalogue_render(session):
             else:
                 text += "\\n\\n⚠️ Русская транскрипция не добавлена."
             if ipa:
-                text += f"\\n< i >{ipa}</ i >".replace("< i >", "<i>").replace("</ i >", "</i>")
+                text += f"\\n<i>{ipa}</i>"
             if pos:
                 text += f"\\n\\n<i>{pos}</i>"
             if translation:
