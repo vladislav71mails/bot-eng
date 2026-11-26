@@ -158,8 +158,8 @@ def _new_catalogue_render(session):
     current_position = answered + 1
     remaining_after_current = max(0, remaining_including_current - 1)
     text = (
-        f"Материал {current_position}/{session_total} · осталось {remaining_after_current} "
-        f"· {item.get('level', 'A1')} · {kind}\n\n"
+        f"📚 <b>{current_position}/{session_total}</b>  ·  {item.get('level', 'A1')}  ·  {kind}\n"
+        f"━━━━━━━━━━━━\n"
     )
 
     questions = []
@@ -171,19 +171,19 @@ def _new_catalogue_render(session):
             pronunciation = html_escape(str(content.get("pronunciation_ru") or "").strip(), quote=False)
             ipa = html_escape(str(content.get("pronunciation_ipa") or content.get("ipa") or "").strip(), quote=False)
             explanation = html_escape(str(content.get("explanation") or content.get("meaning_note") or "").strip(), quote=False)
-            text += f"\\n\\n<b>{title}</b>"
+            text += f"\\n<b>{title}</b>"
             if pronunciation:
-                text += f"\\n\\n<code>{pronunciation}</code>"
+                text += f"\\n<code>/{pronunciation}/</code>"
             else:
-                text += "\\n\\n⚠️ Русская транскрипция не добавлена."
+                text += "\\n⚠️ Транскрипция не добавлена."
             if ipa:
-                text += f"\\n<i>{ipa}</i>"
+                text += f"\\n<i>IPA: {ipa}</i>"
             if pos:
-                text += f"\\n\\n<i>{pos}</i>"
+                text += f"\\n<i>{pos}</i>"
             if translation:
-                text += f"\\n<b>Перевод:</b> {translation}"
+                text += f"\\n\\n<b>Перевод:</b> {translation}"
             if explanation:
-                text += f"\\n\\n{explanation}"
+                text += f"\\n\\n💡 {explanation}"
             session["answer_options"] = []
             session["current_expected_answer"] = str(item.get("translation") or "")
             buttons = [("➡️ Посмотреть в контексте", f"catalogue:nextstage:{item['id']}"),
@@ -317,17 +317,19 @@ async def _new_tg_show(chat_id,user_id,key):
         await tg_bot.send_message(chat_id,"🎉 Занятие завершено!\n"+summary+text,reply_markup=kb,parse_mode="HTML")
         return
     # Keep the study chat clean: remove the previous card and its voice message.
-    for message_id in (session.get("last_msg_id"), session.get("last_audio_msg_id")):
-        if message_id:
+    old_message_ids = [message_id for message_id in (session.get("last_msg_id"), session.get("last_audio_msg_id")) if message_id]
+    if old_message_ids:
+        async def delete_old_message(message_id):
             try:
                 await tg_bot.delete_message(chat_id, message_id)
             except Exception:
                 pass
+        await asyncio.gather(*(delete_old_message(message_id) for message_id in old_message_ids))
     session["last_msg_id"] = None
     session["last_audio_msg_id"] = None
     text,buttons=_new_catalogue_render(session)
     kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t,callback_data=c)] for t,c in buttons])
-    _new_catalogue_snapshot(session)
+    await asyncio.to_thread(_new_catalogue_snapshot, session)
     sent = await tg_bot.send_message(chat_id,text,reply_markup=kb,parse_mode="HTML")
     session["last_msg_id"] = sent.message_id
 
