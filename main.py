@@ -86,6 +86,7 @@ def _new_catalogue_render(session):
     content = item.get("content") if isinstance(item.get("content"), dict) else {}
     title = html_escape(str(item.get("title") or ""), quote=False)
     body = html_escape(str(item.get("body") or ""), quote=False)
+    is_exam = session.get("mode") == "exam"
     answered = max(0, int(session.get('total_answered') or 0))
     remaining_including_current = len(session.get('queue') or [])
     session_total = answered + remaining_including_current
@@ -123,18 +124,19 @@ def _new_catalogue_render(session):
         questions = content.get("practice") or content.get("questions") or []
     else:
         # Word/phrase cards must not reveal the translation before the learner answers.
-        text += f"Как переводится: <b>{title}</b>?"
-        pronunciation_ru = str(content.get("pronunciation_ru") or "").strip()
-        pronunciation_note = str(content.get("pronunciation_note") or "").strip()
+        text += f"\n\n<b>Переведи:</b> {title}" if is_exam else f"Как переводится: <b>{title}</b>?"
+        pronunciation_ru = "" if is_exam else str(content.get("pronunciation_ru") or "").strip()
+        pronunciation_note = "" if is_exam else str(content.get("pronunciation_note") or "").strip()
         if pronunciation_ru:
             text += f"\n\n<b>🔤 Произношение:</b> {html_escape(pronunciation_ru, quote=False)}"
         else:
             text += "\n\n⚠️ <i>Русская транскрипция пока не добавлена.</i>"
-        text += "\n\n🔊 <b>Прослушать произношение</b> (аудио ниже)"
+        if not is_exam:
+            text += "\n\n🔊 <b>Прослушать произношение</b> (аудио ниже)"
         if pronunciation_note:
             text += f"\n💡 {html_escape(pronunciation_note, quote=False)}"
-        example = str(item.get("example") or content.get("example") or "").strip()
-        example_translation = str(item.get("example_translation") or content.get("example_translation") or "").strip()
+        example = "" if is_exam else str(item.get("example") or content.get("example") or "").strip()
+        example_translation = "" if is_exam else str(item.get("example_translation") or content.get("example_translation") or "").strip()
         if example:
             text += f"\n\n💬 <b>Пример:</b> {html_escape(example, quote=False)}"
         if example_translation:
@@ -147,15 +149,15 @@ def _new_catalogue_render(session):
             text += f"\n{html_escape(note_translation, quote=False)}"
 
     question = questions[0] if questions and isinstance(questions[0], dict) else {}
-    prompt = str(question.get("question") or content.get("question") or content.get("prompt") or "").strip()
+    prompt = "" if is_exam else str(question.get("question") or content.get("question") or content.get("prompt") or "").strip()
     if prompt:
         text += f"\n\n❓ {html_escape(prompt, quote=False)}"
     expected = str(question.get("correct_answer") or content.get("correct_answer") or item.get("translation") or "").strip()
-    choices = question.get("options") if isinstance(question.get("options"), list) else content.get("options")
-    if not isinstance(choices, list) or not choices:
+    choices = [] if is_exam else (question.get("options") if isinstance(question.get("options"), list) else content.get("options"))
+    if not is_exam and (not isinstance(choices, list) or not choices):
         choices = make_choices(item, session.get("catalogue") or [item])
     choices = list(dict.fromkeys(str(value).strip() for value in (choices or []) if str(value).strip()))
-    if expected and expected not in choices:
+    if not is_exam and expected and expected not in choices:
         choices.append(expected)
     if len(choices) < 2:
         choices = []
