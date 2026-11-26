@@ -36,7 +36,7 @@ AI_TUTOR_SESSIONS: dict[str, list[dict]] = {}
 
 
 # Unified catalogue is the primary learner experience.
-from lesson_engine import select_items, make_choices, skill_for_item
+from lesson_engine import select_items, make_choices, skill_for_item, answer_is_correct as lesson_engine_answer_is_correct
 from learning_runtime import restore_session
 
 def _new_catalogue_session(user_id, platform, mode, item_type=None, period="all", course_id=None):
@@ -241,7 +241,8 @@ def _new_catalogue_render(session):
     else:
         # Word/phrase cards must not reveal the translation before the learner answers.
         text += f"\n\n<b>Переведи:</b> {title}" if is_exam else f"Как переводится: <b>{title}</b>?"
-        pronunciation_ru = "" if is_exam else str(content.get("pronunciation_ru") or "").strip()
+        # Russian phonetic transcription is not a translation hint and is safe to show in exams.
+        pronunciation_ru = str(content.get("pronunciation_ru") or "").strip()
         pronunciation_note = "" if is_exam else str(content.get("pronunciation_note") or "").strip()
         if pronunciation_ru:
             text += f"\n\n<b>🔤 Произношение:</b> {html_escape(pronunciation_ru, quote=False)}"
@@ -268,7 +269,12 @@ def _new_catalogue_render(session):
     prompt = "" if is_exam else str(question.get("question") or content.get("question") or content.get("prompt") or "").strip()
     if prompt:
         text += f"\n\n❓ {html_escape(prompt, quote=False)}"
-    expected = str(question.get("correct_answer") or content.get("correct_answer") or item.get("translation") or "").strip()
+    # Vocabulary exams must always grade against this exact item's translation.
+    # A stale/generated content.correct_answer must never override a word's translation.
+    if kind in ("word", "phrase"):
+        expected = str(item.get("translation") or "").strip()
+    else:
+        expected = str(question.get("correct_answer") or content.get("correct_answer") or item.get("translation") or "").strip()
     choices = [] if is_exam else (question.get("options") if isinstance(question.get("options"), list) else content.get("options"))
     if not is_exam and (not isinstance(choices, list) or not choices):
         choices = make_choices(item, session.get("catalogue") or [item])
@@ -541,7 +547,7 @@ async def tg_new_catalogue_action(cb: CallbackQuery):
         await cb.answer("Ответ устарел"); return
     content=item.get("content") if isinstance(item.get("content"),dict) else {}
     expected=str(session.get("current_expected_answer") or content.get("correct_answer") or item.get("translation") or "")
-    correct=(answer.casefold()==expected.casefold()) if action=="answer" else True
+    correct=lesson_engine_answer_is_correct(answer, expected) if action=="answer" else True
     if session.get("mode") == "exam" and not correct:
         session.setdefault("exam_wrong_item_ids", []).append(int(item["id"]))
     skill=skill_for_item(item)
@@ -698,10 +704,15 @@ async def tg_ai_chat_message(message: Message):
     study_session=SESSIONS.get(study_key)
     if study_session and study_session.get("awaiting_text_item_id") and study_session.get("queue"):
         item=study_session["queue"][0]
+        if int(study_session.get("awaiting_text_item_id") or 0) != int(item.get("id") or 0):
+            study_session["awaiting_text_item_id"] = None
+            await message.answer("Этот вопрос уже сменился. Открой актуальный вопрос и отправь ответ ещё раз.")
+            return
         answer=(message.text or "").strip()[:4000]
         content=item.get("content") if isinstance(item.get("content"),dict) else {}
-        expected=str(study_session.get("current_expected_answer") or content.get("correct_answer") or item.get("translation") or "").strip()
-        correct=bool(expected) and answer.casefold()==expected.casefold()
+        expected=(str(item.get("translation") or "").strip() if item.get("item_type") in ("word", "phrase")
+                  else str(study_session.get("current_expected_answer") or content.get("correct_answer") or item.get("translation") or "").strip())
+        correct=lesson_engine_answer_is_correct(answer, expected)
         if study_session.get("mode") == "exam" and not correct:
             study_session.setdefault("exam_wrong_item_ids", []).append(int(item["id"]))
         skill=skill_for_item(item)
@@ -813,9 +824,14 @@ def vk_message_cb(bot: VkWorkspaceBot, chat_id: str, text: str):
     study_session=SESSIONS.get(study_key)
     if study_session and study_session.get("awaiting_text_item_id") and study_session.get("queue"):
         item=study_session["queue"][0]
+        if int(study_session.get("awaiting_text_item_id") or 0) != int(item.get("id") or 0):
+            study_session["awaiting_text_item_id"] = None
+            bot.send_text(chat_id=chat_id,text="Этот вопрос уже сменился. Открой актуальный вопрос и отправь ответ ещё раз.")
+            return
         content=item.get("content") if isinstance(item.get("content"),dict) else {}
-        expected=str(study_session.get("current_expected_answer") or content.get("correct_answer") or item.get("translation") or "").strip()
-        correct=bool(expected) and clean_text.casefold()==expected.casefold()
+        expected=(str(item.get("translation") or "").strip() if item.get("item_type") in ("word", "phrase")
+                  else str(study_session.get("current_expected_answer") or content.get("correct_answer") or item.get("translation") or "").strip())
+        correct=lesson_engine_answer_is_correct(clean_text, expected)
         if study_session.get("mode") == "exam" and not correct:
             study_session.setdefault("exam_wrong_item_ids", []).append(int(item["id"]))
         skill=skill_for_item(item)
