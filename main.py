@@ -330,7 +330,7 @@ async def _new_tg_show(chat_id,user_id,key):
     text,buttons=_new_catalogue_render(session)
     kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t,callback_data=c)] for t,c in buttons])
     await asyncio.to_thread(_new_catalogue_snapshot, session)
-    sent = await tg_bot.send_message(chat_id,text,reply_markup=kb,parse_mode="HTML")
+    sent = await tg_bot.send_message(chat_id,text,reply_markup=kb)
     session["last_msg_id"] = sent.message_id
 
 
