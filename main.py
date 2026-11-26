@@ -114,11 +114,20 @@ def _new_catalogue_render(session):
             text += "\n\n" + html_escape(rule, quote=False)
         questions = content.get("practice") or content.get("questions") or []
     else:
+        # Word/phrase cards must not reveal the translation before the learner answers.
         text += f"Как переводится: <b>{title}</b>?"
-        if body:
-            text += f"\n\n{body}"
-        if item.get("example"):
-            text += f"\n\nПример: {html_escape(str(item['example']), quote=False)}"
+        example = str(item.get("example") or content.get("example") or "").strip()
+        example_translation = str(item.get("example_translation") or content.get("example_translation") or "").strip()
+        if example:
+            text += f"\n\n💬 <b>Пример:</b> {html_escape(example, quote=False)}"
+        if example_translation:
+            text += f"\n<blockquote>{html_escape(example_translation, quote=False)}</blockquote>"
+        note = str(content.get("usage_note") or content.get("explanation") or "").strip()
+        note_translation = str(content.get("usage_note_translation") or content.get("explanation_translation") or "").strip()
+        if note:
+            text += f"\n\nℹ️ {html_escape(note, quote=False)}"
+        if note_translation:
+            text += f"\n{html_escape(note_translation, quote=False)}"
 
     question = questions[0] if questions and isinstance(questions[0], dict) else {}
     prompt = str(question.get("question") or content.get("question") or content.get("prompt") or "").strip()
@@ -164,10 +173,28 @@ async def _new_tg_show(chat_id,user_id,key):
         summary = f"Результат: {session['correct_count']} верно из {session['total_answered']}. Ошибок: {session['exam_mistakes']}.\n\n" if session and session.get("mode") == "exam" else ""
         await tg_bot.send_message(chat_id,"🎉 Занятие завершено!\n"+summary+text,reply_markup=kb,parse_mode="HTML")
         return
+    # Keep the study chat clean: remove the previous card and its voice message.
+    for message_id in (session.get("last_msg_id"), session.get("last_audio_msg_id")):
+        if message_id:
+            try:
+                await tg_bot.delete_message(chat_id, message_id)
+            except Exception:
+                pass
+    session["last_msg_id"] = None
+    session["last_audio_msg_id"] = None
     text,buttons=_new_catalogue_render(session)
     kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t,callback_data=c)] for t,c in buttons])
     _new_catalogue_snapshot(session)
-    await tg_bot.send_message(chat_id,text,reply_markup=kb,parse_mode="HTML")
+    sent = await tg_bot.send_message(chat_id,text,reply_markup=kb,parse_mode="HTML")
+    session["last_msg_id"] = sent.message_id
+    item = session["queue"][0]
+    if item.get("item_type") in ("word", "phrase"):
+        try:
+            audio_path = await asyncio.to_thread(tts.get_audio_path, str(item.get("title") or "").strip(), int(item["id"]))
+            voice_msg = await tg_bot.send_voice(chat_id, FSInputFile(audio_path))
+            session["last_audio_msg_id"] = voice_msg.message_id
+        except Exception as exc:
+            print(f"[TTS] Telegram voice generation/send failed for item {item.get('id')}: {exc}")
 
 def _new_vk_show(chat_id,key):
     session=SESSIONS.get(key)
@@ -177,10 +204,20 @@ def _new_vk_show(chat_id,key):
         summary = f"Результат: {session['correct_count']} верно из {session['total_answered']}. Ошибок: {session['exam_mistakes']}.\n\n" if session and session.get("mode") == "exam" else ""
         vk_send_menu(chat_id,db.get_or_create_user("vk",chat_id),"🎉 Занятие завершено!\n"+summary)
         return
+    _vk_delete_step_messages(vk_bot, chat_id, session)
     text,buttons=_new_catalogue_render(session)
     markup=[[{"text":t,"callbackData":c,"style":"base"}] for t,c in buttons]
     _new_catalogue_snapshot(session)
-    vk_bot.send_text(chat_id=chat_id,text=text.replace("<b>","").replace("</b>",""),inline_keyboard_markup=json.dumps(markup,ensure_ascii=False))
+    response = vk_bot.send_text(chat_id=chat_id,text=text.replace("<b>","").replace("</b>","").replace("<blockquote>","").replace("</blockquote>",""),inline_keyboard_markup=json.dumps(markup,ensure_ascii=False))
+    _vk_track_message(session, response)
+    item = session["queue"][0]
+    if item.get("item_type") in ("word", "phrase"):
+        try:
+            audio_path = tts.get_audio_path(str(item.get("title") or "").strip(), int(item["id"]))
+            voice_response = vk_bot.send_voice(chat_id=chat_id, file_path=audio_path)
+            _vk_track_message(session, voice_response)
+        except Exception as exc:
+            print(f"[TTS] VK voice generation/send failed for item {item.get('id')}: {exc}")
 
 @dp.callback_query(F.data.startswith("learn:"))
 async def tg_new_learning_menu(cb: CallbackQuery):
@@ -526,7 +563,7 @@ def vk_message_cb(bot: VkWorkspaceBot, chat_id: str, text: str):
     if study_session and study_session.get("awaiting_text_item_id") and study_session.get("queue"):
         item=study_session["queue"][0]
         content=item.get("content") if isinstance(item.get("content"),dict) else {}
-        expected=str(session.get("current_expected_answer") or content.get("correct_answer") or item.get("translation") or "").strip()
+        expected=str(study_session.get("current_expected_answer") or content.get("correct_answer") or item.get("translation") or "").strip()
         correct=bool(expected) and clean_text.casefold()==expected.casefold()
         skill=skill_for_item(item)
         db.record_learning_item_answer(study_session["user_id"],item["id"],skill,correct,clean_text[:4000],expected,study_session.get("session_id"))
