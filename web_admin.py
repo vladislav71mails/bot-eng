@@ -573,12 +573,16 @@ def reset_catalogue():
         actual = {"items": len(items), "courses": len(courses), "categories": len(categories)}
         if expected != actual:
             return jsonify(error="Каталог изменился после просмотра. Обнови сводку и повтори подтверждение.", counts=actual), 409
-        # Close active learning sessions before deleting their catalogue queue.
+        # Close active learning sessions before deleting their catalogue queue, preserving counters.
         now = datetime.now(timezone.utc).isoformat()
-        db.table("learning_sessions").update({
-            "status": "abandoned", "queue": [], "state": {"catalogue_reset": True},
-            "ended_at": now, "updated_at": now,
-        }).in_("status", ["active", "paused"]).execute()
+        active_sessions = db.table("learning_sessions").select("id,state").in_("status", ["active", "paused"]).execute().data or []
+        for active in active_sessions:
+            state = active.get("state") if isinstance(active.get("state"), dict) else {}
+            state["catalogue_reset"] = True
+            db.table("learning_sessions").update({
+                "status": "abandoned", "queue": [], "state": state,
+                "ended_at": now, "updated_at": now,
+            }).eq("id", active["id"]).execute()
         # Delete in bounded chunks to avoid oversized REST requests.
         for table_name, rows in [("learning_items", items), ("learning_courses", courses), ("learning_categories", categories)]:
             ids = [int(row["id"]) for row in rows if row.get("id") is not None]
