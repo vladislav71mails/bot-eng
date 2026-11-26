@@ -365,7 +365,7 @@ def record_learning_item_answer(
         streak = old_streak + 1
         mistakes = old_mistakes
         in_pool = bool(previous.get("in_mistakes_pool")) and streak < 3
-        interval_hours = (12, 24, 72, 168, 336, 720)[min(streak - 1, 5)]
+        from learning_runtime import review_interval_hours\n        interval_hours = review_interval_hours(streak)
         mastery = min(100, old_mastery + (8 if old_attempts else 12))
     else:
         streak = 0
