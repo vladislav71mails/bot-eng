@@ -28,6 +28,11 @@ def serialize_session(session: dict) -> tuple[list[int], dict]:
         "seen_item_ids": [],
         "awaiting_text_item_id": session.get("awaiting_text_item_id"),
         "card_stage": 1 if int(session.get("card_stage") or 0) == 1 else 0,
+        "batch_ids": [int(x) for x in (session.get("batch_ids") or []) if str(x).isdigit()],
+        "batch_complete": bool(session.get("batch_complete")),
+        "item_type": session.get("item_type"),
+        "course_id": session.get("course_id"),
+        "exam_wrong_item_ids": [int(x) for x in (session.get("exam_wrong_item_ids") or []) if str(x).isdigit()],
     }
     for value in session.get("seen_cards") or session.get("seen_item_ids") or []:
         try:
@@ -90,6 +95,11 @@ def restore_session(record: dict, published_items: list[dict]) -> dict:
         "answer_options": [],
         "awaiting_text_item_id": state.get("awaiting_text_item_id"),
         "card_stage": 1 if int(state.get("card_stage") or 0) == 1 else 0,
+        "batch_ids": [int(x) for x in state.get("batch_ids", []) if str(x).isdigit()],
+        "batch_complete": bool(state.get("batch_complete")),
+        "item_type": state.get("item_type"),
+        "course_id": state.get("course_id"),
+        "exam_wrong_item_ids": [int(x) for x in state.get("exam_wrong_item_ids", []) if str(x).isdigit()],
     }
 
 
