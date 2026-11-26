@@ -611,12 +611,14 @@ def permanently_delete_learning_item(item_id):
         exists = db.table("learning_items").select("id").eq("id", item_id).limit(1).execute().data or []
         if not exists:
             return jsonify(error="Материал не найден"), 404
-        delete_item_dependents([item_id])
+        affected_sessions = _sessions_touching_items([item_id])
+        _delete_learning_dependents([item_id], affected_sessions)
         db.table("learning_items").delete().eq("id", item_id).execute()
         return jsonify(ok=True, deleted_id=item_id)
-    except Exception:
+    except Exception as exc:
         app.logger.exception("Could not permanently delete learning item")
-        return jsonify(error="Удаление не удалось. Сначала экспортируй резервную копию и проверь связи."), 409
+        return jsonify(error=f"Удаление не удалось: {type(exc).__name__}: {exc}"), 409
+
 
 @app.delete("/api/courses/<int:course_id>")
 @auth
