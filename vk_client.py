@@ -44,13 +44,6 @@ class VkWorkspaceBot:
             # fallback to GET for very old endpoints
             return self._get("messages/sendText", payload)
 
-    def edit_text(self, chat_id: str, message_id: str, text: str):
-        """Edit an existing VK Teams text message."""
-        return self._get(
-            "messages/editText",
-            {"chatId": chat_id, "msgId": str(message_id), "text": text},
-        )
-
     def send_file(self, chat_id: str, file_path: str):
         with open(file_path, "rb") as f:
             return self._post(
