@@ -696,6 +696,8 @@ def reset_catalogue():
 
         # Explicit cleanup is intentional: older installations may have non-cascading FK constraints.
         _delete_learning_dependents(item_ids, session_ids)
+        # Skill estimates are no longer meaningful after the entire catalogue is removed.
+        db.table("user_skill_levels").delete().neq("id", 0).execute()
         for table_name, rows in (("learning_items", items),
                                  ("learning_courses", courses),
                                  ("learning_categories", categories)):
