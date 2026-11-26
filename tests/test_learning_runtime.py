@@ -43,6 +43,22 @@ class LearningRuntimeTests(unittest.TestCase):
         self.assertEqual(restored["status"], "paused")
         self.assertEqual(restored["awaiting_text_item_id"], 3)
 
+    def test_session_serialization_preserves_batch_state(self):
+        from learning_runtime import serialize_session, restore_session
+        queue, state = serialize_session({
+            "mode":"word","queue":[{"id":7}],"batch_ids":[7,8],
+            "batch_complete":True,"item_type":"word","course_id":3,
+            "exam_wrong_item_ids":[8],
+        })
+        self.assertEqual(queue,[7])
+        restored=restore_session({
+            "status":"active","queue":queue,"state":state,
+            "session_type":"word","id":1,
+        },[{"id":7,"status":"published"}])
+        self.assertEqual(restored["batch_ids"],[7,8])
+        self.assertTrue(restored["batch_complete"])
+        self.assertEqual(restored["exam_wrong_item_ids"],[8])
+
     def test_spaced_review_intervals_follow_confirmation_schedule(self):
         from learning_runtime import review_interval_hours
         self.assertEqual([review_interval_hours(i) for i in range(1, 7)], [24, 72, 168, 336, 720, 1440])
