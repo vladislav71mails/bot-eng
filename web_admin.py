@@ -638,9 +638,9 @@ def reset_catalogue():
             for offset in range(0, len(ids), 500):
                 db.table(table_name).delete().in_("id", ids[offset:offset+500]).execute()
         return jsonify(ok=True, deleted=actual, note="Связанный прогресс и история ответов для удалённых материалов также удалены; аккаунты пользователей сохранены")
-    except Exception:
+    except Exception as exc:
         app.logger.exception("Could not reset learning catalogue")
-        return jsonify(error="Очистка не завершена. Проверь каталог и сделай экспорт перед повтором."), 503
+        return jsonify(error=f"Очистка не завершена: {type(exc).__name__}: {exc}. Проверь SQL-миграции и связи таблиц."), 503
 
 @app.get("/api/dashboard/summary")
 @auth
