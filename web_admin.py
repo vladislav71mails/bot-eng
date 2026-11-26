@@ -498,7 +498,7 @@ def permanently_delete_learning_item(item_id):
         return jsonify(ok=True, deleted_id=item_id)
     except Exception:
         app.logger.exception("Could not permanently delete learning item")
-        return jsonify(error="Удаление не удалось. Возможно, материал связан с историей обучения; сначала экспортируй резервную копию."), 409
+        return jsonify(error="Удаление не удалось. Сначала экспортируй резервную копию и проверь связи."), 409
 
 @app.delete("/api/courses/<int:course_id>")
 @auth
@@ -637,7 +637,7 @@ def reset_catalogue():
             ids = [int(row["id"]) for row in rows if row.get("id") is not None]
             for offset in range(0, len(ids), 500):
                 db.table(table_name).delete().in_("id", ids[offset:offset+500]).execute()
-        return jsonify(ok=True, deleted=actual, note="Прогресс пользователей и история ответов не затронуты")
+        return jsonify(ok=True, deleted=actual, note="Связанный прогресс и история ответов для удалённых материалов также удалены; аккаунты пользователей сохранены")
     except Exception:
         app.logger.exception("Could not reset learning catalogue")
         return jsonify(error="Очистка не завершена. Проверь каталог и сделай экспорт перед повтором."), 503
@@ -649,7 +649,15 @@ def dashboard_summary():
     if error:
         return error
     try:
-        items = db.table("learning_items").select("id,item_type,status").execute().data or []
+        items, start = [], 0
+        while True:
+            batch = db.table("learning_items").select("id,item_type,status").order("id").range(start, start + 999).execute().data or []
+            items.extend(batch)
+            if len(batch) < 1000:
+                break
+            start += 1000
+            if start >= 50000:
+                raise ValueError("Catalogue summary safety limit is 50,000 items")
         courses = db.table("learning_courses").select("id,status").execute().data or []
         categories = db.table("learning_categories").select("id").execute().data or []
         counts = {"total": len(items), "draft": 0, "published": 0, "archived": 0,
