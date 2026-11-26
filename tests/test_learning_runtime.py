@@ -43,6 +43,12 @@ class LearningRuntimeTests(unittest.TestCase):
         self.assertEqual(restored["status"], "paused")
         self.assertEqual(restored["awaiting_text_item_id"], 3)
 
+    def test_session_serialization_preserves_viewed_card_counter(self):
+        from learning_runtime import serialize_session, restore_session
+        queue, state = serialize_session({"mode":"word","queue":[{"id":3}],"cards_viewed":4})
+        restored = restore_session({"status":"active","queue":queue,"state":state,"session_type":"word"}, [{"id":3,"status":"published"}])
+        self.assertEqual(restored["cards_viewed"], 4)
+
     def test_session_serialization_preserves_batch_state(self):
         from learning_runtime import serialize_session, restore_session
         queue, state = serialize_session({
