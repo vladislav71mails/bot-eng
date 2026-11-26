@@ -165,6 +165,8 @@ def _new_catalogue_render(session):
     session["answer_options"] = choices
     session["current_expected_answer"] = expected
     buttons = [(value[:55], f"catalogue:answer:{item['id']}:{i}") for i, value in enumerate(choices[:8])]
+    if not is_exam and kind in ("word", "phrase"):
+        buttons.insert(0, ("🔊 Прослушать произношение", f"catalogue:audio:{item['id']}"))
     if not buttons:
         if expected:
             buttons.append(("✍️ Ответить сообщением", f"catalogue:write:{item['id']}"))
@@ -206,14 +208,7 @@ async def _new_tg_show(chat_id,user_id,key):
     _new_catalogue_snapshot(session)
     sent = await tg_bot.send_message(chat_id,text,reply_markup=kb,parse_mode="HTML")
     session["last_msg_id"] = sent.message_id
-    item = session["queue"][0]
-    if item.get("item_type") in ("word", "phrase"):
-        try:
-            audio_path = await asyncio.to_thread(tts.get_audio_path, str(item.get("title") or "").strip(), int(item["id"]))
-            voice_msg = await tg_bot.send_voice(chat_id, FSInputFile(audio_path))
-            session["last_audio_msg_id"] = voice_msg.message_id
-        except Exception as exc:
-            print(f"[TTS] Telegram voice generation/send failed for item {item.get('id')}: {exc}")
+
 
 def _new_vk_show(chat_id,key):
     session=SESSIONS.get(key)
@@ -229,14 +224,7 @@ def _new_vk_show(chat_id,key):
     _new_catalogue_snapshot(session)
     response = vk_bot.send_text(chat_id=chat_id,text=text.replace("<b>","").replace("</b>","").replace("<blockquote>","").replace("</blockquote>",""),inline_keyboard_markup=json.dumps(markup,ensure_ascii=False))
     _vk_track_message(session, response)
-    item = session["queue"][0]
-    if item.get("item_type") in ("word", "phrase"):
-        try:
-            audio_path = tts.get_audio_path(str(item.get("title") or "").strip(), int(item["id"]))
-            voice_response = vk_bot.send_voice(chat_id=chat_id, file_path=audio_path)
-            _vk_track_message(session, voice_response)
-        except Exception as exc:
-            print(f"[TTS] VK voice generation/send failed for item {item.get('id')}: {exc}")
+
 
 @dp.callback_query(F.data.startswith("learn:"))
 async def tg_new_learning_menu(cb: CallbackQuery):
@@ -305,6 +293,19 @@ async def tg_new_catalogue_action(cb: CallbackQuery):
     if action in ("finish","menu"):
         _new_catalogue_snapshot(session,"completed" if action=="finish" else "abandoned"); SESSIONS.pop(key,None)
         await cb.answer("Завершено"); text,kb=tg_main_menu(db.get_or_create_user("tg",cb.from_user.id)); await cb.message.answer(text,reply_markup=kb,parse_mode="HTML"); return
+    if action=="audio":
+        item=session["queue"][0]
+        if session.get("mode") == "exam" or int(parts[2]) != int(item["id"]) or item.get("item_type") not in ("word", "phrase"):
+            await cb.answer("Аудио недоступно для этого вопроса", show_alert=True); return
+        await cb.answer("Готовлю произношение…")
+        try:
+            audio_path = await asyncio.to_thread(tts.get_audio_path, str(item.get("title") or "").strip(), int(item["id"]))
+            voice_msg = await tg_bot.send_voice(cb.message.chat.id, FSInputFile(audio_path))
+            session["last_audio_msg_id"] = voice_msg.message_id
+        except Exception as exc:
+            print(f"[TTS] Telegram on-demand audio failed: {exc}")
+            await cb.message.answer("Не удалось подготовить аудио. Попробуй позже.")
+        return
     if action=="write":
         item=session["queue"][0]
         if int(parts[2]) != int(item["id"]): await cb.answer("Вопрос устарел"); return
@@ -717,6 +718,19 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
             _new_catalogue_snapshot(session,"paused"); SESSIONS.pop(s_key,None); bot.answer_callback_query(query_id=query_id,text="Сохранено"); bot.send_text(chat_id=chat_id,text="⏸ Занятие на паузе. Нажми «Продолжить»."); return
         if action in ("finish","menu"):
             _new_catalogue_snapshot(session,"completed" if action=="finish" else "abandoned"); SESSIONS.pop(s_key,None); bot.answer_callback_query(query_id=query_id,text="Завершено"); vk_send_menu(chat_id,user); return
+        if action=="audio":
+            item=session["queue"][0]
+            if session.get("mode") == "exam" or int(parts[2]) != int(item["id"]) or item.get("item_type") not in ("word", "phrase"):
+                bot.answer_callback_query(query_id=query_id,text="Аудио недоступно",show_alert=True); return
+            bot.answer_callback_query(query_id=query_id,text="Готовлю произношение…")
+            try:
+                audio_path=tts.get_audio_path(str(item.get("title") or "").strip(),int(item["id"]))
+                response=bot.send_voice(chat_id=chat_id,file_path=audio_path)
+                _vk_track_message(session,response)
+            except Exception as exc:
+                print(f"[TTS] VK on-demand audio failed: {exc}")
+                bot.send_text(chat_id=chat_id,text="Не удалось подготовить аудио. Попробуй позже.")
+            return
         if action=="write":
             item=session["queue"][0]
             if int(parts[2]) != int(item["id"]): bot.answer_callback_query(query_id=query_id,text="Вопрос устарел"); return
