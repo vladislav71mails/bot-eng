@@ -133,3 +133,13 @@ def filter_exam_items(items: list[dict], period: str = "all", now=None, rng=None
                 selected.append(item)
     (rng or random).shuffle(selected)
     return selected
+
+
+def review_interval_hours(correct_streak: int) -> int:
+    """Return the next successful recall interval: 1, 3, 7, 14, 30, then 60 days."""
+    try:
+        streak = max(1, int(correct_streak))
+    except (TypeError, ValueError):
+        streak = 1
+    intervals = (24, 72, 168, 336, 720, 1440)
+    return intervals[min(streak - 1, len(intervals) - 1)]
