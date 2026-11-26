@@ -479,7 +479,7 @@ content.pronunciation_ru — ОБЯЗАТЕЛЬНАЯ русская фонет�
 def ai_generation_prompt(item_type):
     if item_type not in AI_GENERATION_PROMPTS:
         return jsonify(error="Неизвестный тип AI-шаблона"), 404
-    prompt = AI_GENERATION_PROMPTS[item_type] + "\\n\\nЗапрос пользователя: создай [N] материалов, тема [TOPIC], уровень [LEVEL], цель [GOAL].\\nОбязательно проверь валидность JSON, полноту полей, корректность русской транскрипции слов и фраз. Для word/phrase не пропускай pronunciation_ru."
+    prompt = AI_GENERATION_PROMPTS[item_type] + "\n\nЗапрос пользователя: создай [N] материалов, тема [TOPIC], уровень [LEVEL], цель [GOAL].\nОбязательно проверь валидность JSON, полноту полей, корректность русской транскрипции слов и фраз. Для word/phrase не пропускай pronunciation_ru."
     return Response(prompt, mimetype="text/plain; charset=utf-8",
                   headers={"Content-Disposition": f'attachment; filename="ai_prompt_{item_type}.txt"'})
 
@@ -556,9 +556,20 @@ def reset_catalogue():
         return jsonify(error="Требуется точное подтверждение «УДАЛИТЬ ВСЁ»"), 400
     expected = raw.get("expected_counts") if isinstance(raw.get("expected_counts"), dict) else {}
     try:
-        items = db.table("learning_items").select("id").execute().data or []
-        courses = db.table("learning_courses").select("id").execute().data or []
-        categories = db.table("learning_categories").select("id").execute().data or []
+        def fetch_all_ids(table_name):
+            rows, start = [], 0
+            while True:
+                batch = db.table(table_name).select("id").order("id").range(start, start + 999).execute().data or []
+                rows.extend(batch)
+                if len(batch) < 1000:
+                    break
+                start += 1000
+                if start >= 50000:
+                    raise ValueError("Catalogue reset safety limit is 50,000 rows per table")
+            return rows
+        items = fetch_all_ids("learning_items")
+        courses = fetch_all_ids("learning_courses")
+        categories = fetch_all_ids("learning_categories")
         actual = {"items": len(items), "courses": len(courses), "categories": len(categories)}
         if expected != actual:
             return jsonify(error="Каталог изменился после просмотра. Обнови сводку и повтори подтверждение.", counts=actual), 409
