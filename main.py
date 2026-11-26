@@ -4,7 +4,8 @@ import random
 import asyncio
 import threading
 import time
-from html import escape as html_escape
+import re
+from html import escape as html_escape, unescape as html_unescape
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
@@ -174,7 +175,7 @@ def _new_catalogue_render(session):
             "article": "артикль", "noun / verb": "существительное / глагол",
             "verb / noun": "глагол / существительное",
         }
-        pos = pos_map.get(pos_raw, pos_raw)
+        pos = " / ".join(pos_map.get(part.strip(), part.strip()) for part in pos_raw.split("/")) if pos_raw else ""
         pronunciation = str(content.get("pronunciation_ru") or "").strip()
         ipa = str(content.get("pronunciation_ipa") or content.get("ipa") or "").strip()
         explanation = str(content.get("explanation") or content.get("meaning_note") or "").strip()
@@ -284,6 +285,11 @@ def _new_catalogue_render(session):
     buttons += [("⏸ Пауза", "catalogue:pause"), ("🏁 Завершить", "catalogue:finish"), ("↩️ Меню", "catalogue:menu")]
     return text, buttons
 
+def _new_plain_text(text):
+    """Convert generated HTML-style formatting into consistent plain text for both chat platforms."""
+    return html_unescape(re.sub(r"<[^>]*>", "", str(text or "")))
+
+
 def _new_catalogue_snapshot(session,status=None):
     if session and session.get("session_id"):
         db.save_learning_session_snapshot(session,status)
@@ -327,6 +333,7 @@ async def _new_tg_show(chat_id,user_id,key):
             pass
     session["last_audio_msg_id"] = None
     text,buttons=_new_catalogue_render(session)
+    text=_new_plain_text(text)
     kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t,callback_data=c)] for t,c in buttons])
     await asyncio.to_thread(_new_catalogue_snapshot, session)
     previous_card_id = session.get("last_msg_id")
@@ -377,7 +384,7 @@ def _new_vk_show(chat_id,key):
     text,buttons=_new_catalogue_render(session)
     markup=[[{"text":t,"callbackData":c,"style":"base"}] for t,c in buttons]
     _new_catalogue_snapshot(session)
-    plain_text = text.replace("<b>","").replace("</b>","").replace("<blockquote>","").replace("</blockquote>","")
+    plain_text = _new_plain_text(text)
     previous_card_id = session.get("vk_card_message_id")
     if previous_card_id:
         try:
