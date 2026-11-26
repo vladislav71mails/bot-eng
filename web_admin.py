@@ -388,6 +388,58 @@ def learning_items_from_payload(payload):
 
 
 
+
+@app.post("/api/learning-items/bulk-delete")
+@auth
+def bulk_delete_learning_items():
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    payload = request.get_json(silent=True) or {}
+    filters = payload.get("filters") if isinstance(payload.get("filters"), dict) else {}
+    item_type = str(filters.get("type") or "").strip().lower()
+    if item_type not in LEARNING_TYPES:
+        return jsonify(error="Не указан корректный раздел материалов"), 400
+    if payload.get("confirmation") != "УДАЛИТЬ ВСЁ":
+        return jsonify(error="Требуется подтверждение «УДАЛИТЬ ВСЁ»"), 400
+    try:
+        query = db.table("learning_items").select("id").eq("item_type", item_type)
+        filter_status = str(filters.get("status") or "").strip().lower()
+        level = str(filters.get("level") or "").strip().upper()
+        category = str(filters.get("category") or "").strip()
+        course_id = str(filters.get("course_id") or "").strip()
+        if filter_status:
+            if filter_status not in LEARNING_STATUSES:
+                return jsonify(error="Некорректный фильтр статуса"), 400
+            query = query.eq("status", filter_status)
+        if level:
+            if level not in LEARNING_LEVELS:
+                return jsonify(error="Некорректный фильтр уровня"), 400
+            query = query.eq("level", level)
+        if category:
+            query = query.eq("category", category)
+        if course_id:
+            query = query.eq("course_id", int(course_id))
+        ids, offset = [], 0
+        while True:
+            batch = query.order("id").range(offset, offset + 999).execute().data or []
+            ids.extend(int(row["id"]) for row in batch)
+            if len(batch) < 1000:
+                break
+            offset += 1000
+            if offset >= 50000:
+                raise ValueError("Достигнут лимит 50 000 материалов за операцию")
+        deleted = 0
+        for offset in range(0, len(ids), 500):
+            result = db.table("learning_items").delete().in_("id", ids[offset:offset + 500]).execute()
+            deleted += len(result.data or [])
+        return jsonify(ok=True, deleted=deleted, item_type=item_type)
+    except Exception as exc:
+        app.logger.exception("Could not bulk-delete learning items")
+        return jsonify(error=f"Не удалось удалить материалы раздела {item_type}: {type(exc).__name__}: {exc}"), 503
+
 @app.post("/api/learning-items/bulk")
 @auth
 def bulk_learning_items():
