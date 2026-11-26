@@ -369,7 +369,7 @@ async def tg_new_catalogue_action(cb: CallbackQuery):
         if int(parts[2]) != int(item["id"]): await cb.answer("Вопрос устарел"); return
         session["awaiting_text_item_id"]=int(item["id"])
         await cb.answer()
-        await cb.message.answer("Отправь ответ одним сообщением на английском.")
+        await cb.message.answer("Напиши перевод этого слова или выражения по-русски одним сообщением.")
         return
     item=session["queue"][0]
     try:
