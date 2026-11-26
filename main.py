@@ -167,7 +167,7 @@ def _new_catalogue_render(session):
     buttons = [(value[:55], f"catalogue:answer:{item['id']}:{i}") for i, value in enumerate(choices[:8])]
     if not is_exam and kind in ("word", "phrase"):
         buttons.insert(0, ("🔊 Прослушать произношение", f"catalogue:audio:{item['id']}"))
-    if not buttons:
+    if not choices:
         if expected:
             buttons.append(("✍️ Ответить сообщением", f"catalogue:write:{item['id']}"))
         else:
