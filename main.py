@@ -86,7 +86,15 @@ def _new_catalogue_render(session):
     content = item.get("content") if isinstance(item.get("content"), dict) else {}
     title = html_escape(str(item.get("title") or ""), quote=False)
     body = html_escape(str(item.get("body") or ""), quote=False)
-    text = f"Материал {session['total_answered'] + 1} · {item.get('level', 'A1')} · {kind}\n\n"
+    answered = max(0, int(session.get('total_answered') or 0))
+    remaining_including_current = len(session.get('queue') or [])
+    session_total = answered + remaining_including_current
+    current_position = answered + 1
+    remaining_after_current = max(0, remaining_including_current - 1)
+    text = (
+        f"Материал {current_position}/{session_total} · осталось {remaining_after_current} "
+        f"· {item.get('level', 'A1')} · {kind}\n\n"
+    )
 
     questions = []
     if kind == "dialogue":
@@ -116,6 +124,15 @@ def _new_catalogue_render(session):
     else:
         # Word/phrase cards must not reveal the translation before the learner answers.
         text += f"Как переводится: <b>{title}</b>?"
+        pronunciation_ru = str(content.get("pronunciation_ru") or "").strip()
+        pronunciation_note = str(content.get("pronunciation_note") or "").strip()
+        if pronunciation_ru:
+            text += f"\n\n<b>🔤 Произношение:</b> {html_escape(pronunciation_ru, quote=False)}"
+        else:
+            text += "\n\n⚠️ <i>Русская транскрипция пока не добавлена.</i>"
+        text += "\n\n🔊 <b>Прослушать произношение</b> (аудио ниже)"
+        if pronunciation_note:
+            text += f"\n💡 {html_escape(pronunciation_note, quote=False)}"
         example = str(item.get("example") or content.get("example") or "").strip()
         example_translation = str(item.get("example_translation") or content.get("example_translation") or "").strip()
         if example:
