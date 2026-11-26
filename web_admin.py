@@ -492,9 +492,10 @@ def permanently_delete_learning_item(item_id):
     if error:
         return error
     try:
-        result = db.table("learning_items").delete().eq("id", item_id).execute()
-        if not result.data:
+        exists = db.table("learning_items").select("id").eq("id", item_id).limit(1).execute().data or []
+        if not exists:
             return jsonify(error="Материал не найден"), 404
+        db.table("learning_items").delete().eq("id", item_id).execute()
         return jsonify(ok=True, deleted_id=item_id)
     except Exception:
         app.logger.exception("Could not permanently delete learning item")
@@ -514,9 +515,7 @@ def permanently_delete_learning_course(course_id):
             return jsonify(error="Курс не найден"), 404
         # Keep catalogue items: detach them before deleting the course.
         db.table("learning_items").update({"course_id": None}).eq("course_id", course_id).execute()
-        result = db.table("learning_courses").delete().eq("id", course_id).execute()
-        if not result.data:
-            return jsonify(error="Курс не удалён"), 409
+        db.table("learning_courses").delete().eq("id", course_id).execute()
         return jsonify(ok=True, deleted_course=exists[0])
     except Exception:
         app.logger.exception("Could not permanently delete learning course")
@@ -535,9 +534,7 @@ def permanently_delete_learning_category(category_id):
         if not exists:
             return jsonify(error="Категория не найдена"), 404
         db.table("learning_courses").update({"category_id": None}).eq("category_id", category_id).execute()
-        result = db.table("learning_categories").delete().eq("id", category_id).execute()
-        if not result.data:
-            return jsonify(error="Категория не удалена"), 409
+        db.table("learning_categories").delete().eq("id", category_id).execute()
         return jsonify(ok=True, deleted_category=exists[0])
     except Exception:
         app.logger.exception("Could not permanently delete learning category")
