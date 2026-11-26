@@ -98,6 +98,47 @@ def _new_catalogue_render(session):
     )
 
     questions = []
+    if not is_exam and kind in ("word", "phrase"):
+        stage = int(session.get("card_stage") or 0)
+        if stage == 0:
+            translation = html_escape(str(item.get("translation") or "").strip(), quote=False)
+            pos = html_escape(str(content.get("part_of_speech") or content.get("pos") or "").strip(), quote=False)
+            pronunciation = html_escape(str(content.get("pronunciation_ru") or "").strip(), quote=False)
+            ipa = html_escape(str(content.get("pronunciation_ipa") or content.get("ipa") or "").strip(), quote=False)
+            explanation = html_escape(str(content.get("explanation") or content.get("meaning_note") or "").strip(), quote=False)
+            text += f"\\n\\n<b>{title}</b>"
+            if pronunciation:
+                text += f"\\n\\n<code>{pronunciation}</code>"
+            else:
+                text += "\\n\\n⚠️ Русская транскрипция не добавлена."
+            if ipa:
+                text += f"\\n< i >{ipa}</ i >".replace("< i >", "<i>").replace("</ i >", "</i>")
+            if pos:
+                text += f"\\n\\n<i>{pos}</i>"
+            if translation:
+                text += f"\\n<b>Перевод:</b> {translation}"
+            if explanation:
+                text += f"\\n\\n{explanation}"
+            session["answer_options"] = []
+            session["current_expected_answer"] = str(item.get("translation") or "")
+            buttons = [("➡️ Посмотреть в контексте", f"catalogue:nextstage:{item['id']}")]
+        else:
+            example = html_escape(str(item.get("example") or content.get("example") or "").strip(), quote=False)
+            example_translation = html_escape(str(item.get("example_translation") or content.get("example_translation") or "").strip(), quote=False)
+            usage = html_escape(str(content.get("usage_note") or "").strip(), quote=False)
+            text += f"\\n\\n<b>{title}</b> — контекст"
+            if example:
+                text += f"\\n\\n💬 {example}"
+            if example_translation:
+                text += f"\\n<blockquote>{example_translation}</blockquote>"
+            if usage:
+                text += f"\\n\\nℹ️ {usage}"
+            session["answer_options"] = []
+            buttons = [("⏭️ Следующее слово", f"catalogue:donecard:{item['id']}"),
+                       ("↻ Повторить карточки", f"catalogue:repeatcard:{item['id']}")]
+        buttons += [("⏸ Пауза", "catalogue:pause"), ("🏁 Завершить", "catalogue:finish"), ("↩️ Меню", "catalogue:menu")]
+        return text, buttons
+
     if kind == "dialogue":
         text += f"<b>{title}</b>\n"
         lines = content.get("lines") if isinstance(content.get("lines"), list) else []
@@ -293,6 +334,22 @@ async def tg_new_catalogue_action(cb: CallbackQuery):
     if action in ("finish","menu"):
         _new_catalogue_snapshot(session,"completed" if action=="finish" else "abandoned"); SESSIONS.pop(key,None)
         await cb.answer("Завершено"); text,kb=tg_main_menu(db.get_or_create_user("tg",cb.from_user.id)); await cb.message.answer(text,reply_markup=kb,parse_mode="HTML"); return
+    if action in ("nextstage", "donecard", "repeatcard"):
+        item=session["queue"][0]
+        if int(parts[2]) != int(item["id"]) or session.get("mode") == "exam" or item.get("item_type") not in ("word", "phrase"):
+            await cb.answer("Карточка уже изменилась", show_alert=True); return
+        if action == "nextstage":
+            session["card_stage"] = 1
+        elif action == "repeatcard":
+            session["card_stage"] = 0
+        else:
+            session["queue"].pop(0)
+            session["total_answered"] = int(session.get("total_answered") or 0) + 1
+            session["card_stage"] = 0
+        _new_catalogue_snapshot(session)
+        await cb.answer()
+        await _new_tg_show(cb.message.chat.id, cb.from_user.id, key)
+        return
     if action=="audio":
         item=session["queue"][0]
         if session.get("mode") == "exam" or int(parts[2]) != int(item["id"]) or item.get("item_type") not in ("word", "phrase"):
@@ -718,6 +775,22 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
             _new_catalogue_snapshot(session,"paused"); SESSIONS.pop(s_key,None); bot.answer_callback_query(query_id=query_id,text="Сохранено"); bot.send_text(chat_id=chat_id,text="⏸ Занятие на паузе. Нажми «Продолжить»."); return
         if action in ("finish","menu"):
             _new_catalogue_snapshot(session,"completed" if action=="finish" else "abandoned"); SESSIONS.pop(s_key,None); bot.answer_callback_query(query_id=query_id,text="Завершено"); vk_send_menu(chat_id,user); return
+        if action in ("nextstage", "donecard", "repeatcard"):
+            item=session["queue"][0]
+            if int(parts[2]) != int(item["id"]) or session.get("mode") == "exam" or item.get("item_type") not in ("word", "phrase"):
+                bot.answer_callback_query(query_id=query_id,text="Карточка уже изменилась",show_alert=True); return
+            if action == "nextstage":
+                session["card_stage"] = 1
+            elif action == "repeatcard":
+                session["card_stage"] = 0
+            else:
+                session["queue"].pop(0)
+                session["total_answered"] = int(session.get("total_answered") or 0) + 1
+                session["card_stage"] = 0
+            _new_catalogue_snapshot(session)
+            bot.answer_callback_query(query_id=query_id,text="Готово")
+            _new_vk_show(chat_id,s_key)
+            return
         if action=="audio":
             item=session["queue"][0]
             if session.get("mode") == "exam" or int(parts[2]) != int(item["id"]) or item.get("item_type") not in ("word", "phrase"):
