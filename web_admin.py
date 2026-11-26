@@ -169,6 +169,22 @@ def validate_learning_item(raw):
         return None, "Неизвестный статус публикации"
     if not isinstance(row["content"], dict) or len(json.dumps(row["content"], ensure_ascii=False)) > 20000:
         return None, "Дополнительные данные должны быть JSON-объектом до 20 КБ"
+    if row["item_type"] in {"word", "phrase"}:
+        required_fields = {
+            "body": row["body"],
+            "translation": row["translation"],
+            "example": row["example"],
+            "example_translation": row["example_translation"],
+            "content.pronunciation_ru": str(row["content"].get("pronunciation_ru") or "").strip(),
+        }
+        missing = [name for name, value in required_fields.items() if not str(value or "").strip()]
+        if missing:
+            return None, "Для слова/фразы обязательны поля: " + ", ".join(missing)
+        note = str(row["content"].get("pronunciation_note") or "").strip()
+        if len(note) > 600:
+            return None, "Подсказка произношения не должна превышать 600 символов"
+        row["content"]["pronunciation_ru"] = str(row["content"].get("pronunciation_ru") or "").strip()
+        row["content"]["pronunciation_note"] = note
     if row["audio_url"]:
         from urllib.parse import urlparse
         parsed = urlparse(row["audio_url"])
@@ -443,6 +459,118 @@ def learning_item_template(item_type):
     else: item["content"] = {"part_of_speech": "noun" if item_type == "word" else "expression", "pronunciation": "", "register": "neutral", "collocations": [], "synonyms": [], "notes": ""}
     payload = {"format": "english-learning-catalogue-v1", "items": [item]}
     return Response(json.dumps(payload, ensure_ascii=False, indent=2), mimetype="application/json", headers={"Content-Disposition": "attachment; filename=template_" + item_type + ".json"})
+
+AI_GENERATION_PROMPTS = {
+    "word": """Ты — эксперт по современному английскому и методист CEFR. Создай качественный учебный словарь для русскоязычного ученика.
+Верни ТОЛЬКО валидный JSON без markdown, в формате english-learning-catalogue-v1.
+Для каждого word обязательны: title (английское слово/фраза-лексема), level, status="draft", category, topic, body (краткое объяснение значения на английском), translation (точный русский перевод), example (естественный оригинальный пример на английском), example_translation (точный перевод примера на русский), content.part_of_speech, content.pronunciation_ru, content.pronunciation_note, content.pronunciation (IPA необязательное), content.register, content.collocations, content.synonyms, content.notes, tags.
+content.pronunciation_ru — ОБЯЗАТЕЛЬНАЯ русская фонетическая транскрипция, читаемая русскоязычным человеком и максимально приближенная к реальному произношению. Не IPA и не механическая транслитерация. Отмечай ударение знаком ´. Не подменяй английские звуки русскими, если это сильно искажает произношение. Для th, английского r, æ, ɜː, ə, дифтонгов и иных звуков, которые кириллица передаёт неточно, кратко объясняй артикуляцию в pronunciation_note. pronunciation_note оставляй пустой, если особых пояснений не нужно. Не включай IPA в pronunciation_ru. Примеры и переводы должны быть естественными, не дублировать значение дословно. Словарь полезен в реальной речи; избегай редких слов и искусственных примеров. Формат content — объект.""",
+    "phrase": """Ты — эксперт по разговорному английскому и CEFR. Создай учебный набор устойчивых выражений, phrasal verbs и живых фраз для русскоязычного ученика.
+Верни ТОЛЬКО валидный JSON без markdown, в формате english-learning-catalogue-v1.
+Для каждой phrase обязательны: title (точное выражение), level, status="draft", category, topic, body (объяснение функции/значения на английском), translation (точный русский смысл), example (оригинальный естественный диалог/пример на английском), example_translation (перевод на русский), content.pronunciation_ru, content.pronunciation_note, content.register, content.function, content.alternatives, content.notes, tags.
+content.pronunciation_ru — ОБЯЗАТЕЛЬНАЯ русская фонетическая транскрипция, удобная для чтения русскоязычным, максимально точно отражающая звучание связной речи; не IPA и не буквенная транслитерация. Указывай ударение знаком ´. Сохраняй редукцию и связки слов, если они естественны. pronunciation_note кратко объясняет только важные неточно передаваемые кириллицей звуки (например, th, английский r, æ/ɜː, schwa, linking); оставляй пустым, если подсказка не нужна. Не копируй copyrighted dialogue/subtitles. Каждая фраза должна иметь конкретный разговорный контекст, не быть просто набором слов.""",
+    "dialogue": """Ты методист английского CEFR. Создай оригинальные учебные диалоги для русскоязычного ученика. Верни только JSON english-learning-catalogue-v1. Каждый item: item_type=dialogue, title, level, status=draft, category, topic, body, translation, example, example_translation, content={speakers, lines:[{speaker,text}], comprehension_questions:[{question,options,correct_answer}]}, tags. Диалоги живые, естественные, с полезной лексикой. Все тексты оригинальные, не копируй сериалы, фильмы или субтитры.""",
+    "listening": """Ты методист английского CEFR. Создай оригинальные задания на аудирование для русскоязычного ученика. Верни только JSON english-learning-catalogue-v1. Каждый item: item_type=listening, title, level, status=draft, category, topic, body, translation, example, example_translation, content={transcript,questions:[{question,options,correct_answer}]}, tags. Вопросы проверяют смысл, а варианты правдоподобны. Текст оригинальный, не копируй защищённые материалы.""",
+    "grammar": """Ты методист английского CEFR. Создай практический материал по грамматике для русскоязычного ученика. Верни только JSON english-learning-catalogue-v1. Каждый item: item_type=grammar, title, level, status=draft, category, topic, body, translation, example, example_translation, content={rule,structure,common_mistakes,practice:[{question,options,correct_answer}]}, tags. Правило краткое, контрастные примеры, ошибки русскоязычных, упражнения с ответами. Не создавай дубликаты тем."""
+}
+
+@app.get("/api/ai-prompt/<item_type>")
+@auth
+def ai_generation_prompt(item_type):
+    if item_type not in AI_GENERATION_PROMPTS:
+        return jsonify(error="Неизвестный тип AI-шаблона"), 404
+    prompt = AI_GENERATION_PROMPTS[item_type] + "\\n\\nЗапрос пользователя: создай [N] материалов, тема [TOPIC], уровень [LEVEL], цель [GOAL].\\nОбязательно проверь валидность JSON, полноту полей, корректность русской транскрипции слов и фраз. Для word/phrase не пропускай pronunciation_ru."
+    return Response(prompt, mimetype="text/plain; charset=utf-8",
+                  headers={"Content-Disposition": f'attachment; filename="ai_prompt_{item_type}.txt"'})
+
+@app.delete("/api/learning-items/<int:item_id>/permanent")
+@auth
+def permanently_delete_learning_item(item_id):
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    try:
+        result = db.table("learning_items").delete().eq("id", item_id).execute()
+        if not result.data:
+            return jsonify(error="Материал не найден"), 404
+        return jsonify(ok=True, deleted_id=item_id)
+    except Exception:
+        app.logger.exception("Could not permanently delete learning item")
+        return jsonify(error="Удаление не удалось. Возможно, материал связан с историей обучения; сначала экспортируй резервную копию."), 409
+
+@app.delete("/api/courses/<int:course_id>")
+@auth
+def permanently_delete_learning_course(course_id):
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    try:
+        exists = db.table("learning_courses").select("id,title").eq("id", course_id).limit(1).execute().data or []
+        if not exists:
+            return jsonify(error="Курс не найден"), 404
+        # Keep catalogue items: detach them before deleting the course.
+        db.table("learning_items").update({"course_id": None}).eq("course_id", course_id).execute()
+        result = db.table("learning_courses").delete().eq("id", course_id).execute()
+        if not result.data:
+            return jsonify(error="Курс не удалён"), 409
+        return jsonify(ok=True, deleted_course=exists[0])
+    except Exception:
+        app.logger.exception("Could not permanently delete learning course")
+        return jsonify(error="Не удалось удалить курс. Экспортируй каталог и проверь связи."), 409
+
+@app.delete("/api/learning-categories/<int:category_id>")
+@auth
+def permanently_delete_learning_category(category_id):
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    try:
+        exists = db.table("learning_categories").select("id,name").eq("id", category_id).limit(1).execute().data or []
+        if not exists:
+            return jsonify(error="Категория не найдена"), 404
+        db.table("learning_courses").update({"category_id": None}).eq("category_id", category_id).execute()
+        result = db.table("learning_categories").delete().eq("id", category_id).execute()
+        if not result.data:
+            return jsonify(error="Категория не удалена"), 409
+        return jsonify(ok=True, deleted_category=exists[0])
+    except Exception:
+        app.logger.exception("Could not permanently delete learning category")
+        return jsonify(error="Не удалось удалить категорию. Проверь связанные курсы."), 409
+
+@app.post("/api/catalogue/reset")
+@auth
+def reset_catalogue():
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    raw = request.get_json(silent=True) or {}
+    if raw.get("confirmation") != "УДАЛИТЬ ВСЁ":
+        return jsonify(error="Требуется точное подтверждение «УДАЛИТЬ ВСЁ»"), 400
+    expected = raw.get("expected_counts") if isinstance(raw.get("expected_counts"), dict) else {}
+    try:
+        items = db.table("learning_items").select("id").execute().data or []
+        courses = db.table("learning_courses").select("id").execute().data or []
+        categories = db.table("learning_categories").select("id").execute().data or []
+        actual = {"items": len(items), "courses": len(courses), "categories": len(categories)}
+        if expected != actual:
+            return jsonify(error="Каталог изменился после просмотра. Обнови сводку и повтори подтверждение.", counts=actual), 409
+        # Delete in bounded chunks to avoid oversized REST requests.
+        for table_name, rows in [("learning_items", items), ("learning_courses", courses), ("learning_categories", categories)]:
+            ids = [int(row["id"]) for row in rows if row.get("id") is not None]
+            for offset in range(0, len(ids), 500):
+                db.table(table_name).delete().in_("id", ids[offset:offset+500]).execute()
+        return jsonify(ok=True, deleted=actual, note="Прогресс пользователей и история ответов не затронуты")
+    except Exception:
+        app.logger.exception("Could not reset learning catalogue")
+        return jsonify(error="Очистка не завершена. Проверь каталог и сделай экспорт перед повтором."), 503
 
 @app.get("/api/dashboard/summary")
 @auth
