@@ -181,6 +181,7 @@ def _new_catalogue_render(session):
         explanation = str(content.get("explanation") or content.get("meaning_note") or "").strip()
         example = str(item.get("example") or content.get("example") or "").strip()
         example_translation = str(item.get("example_translation") or content.get("example_translation") or "").strip()
+        example_pronunciation = str(content.get("example_pronunciation_ru") or "").strip()
         usage = str(content.get("usage_note") or "").strip()
         text += f"\n\n{title}"
         if pronunciation:
@@ -197,13 +198,18 @@ def _new_catalogue_render(session):
             text += f"\n\n💡 {explanation}"
         if example:
             text += f"\n\n💬 {example}"
+            if example_pronunciation:
+                text += f"\n🔤 {example_pronunciation}"
+            else:
+                text += "\n⚠️ Транскрипция примера не добавлена."
         if example_translation:
             text += f"\n{example_translation}"
         if usage:
             text += f"\n\nℹ️ {usage}"
         session["answer_options"] = []
         session["current_expected_answer"] = str(item.get("translation") or "")
-        buttons = [("🔊 Слушать / повторить", f"catalogue:audio:{item['id']}"),
+        buttons = [("🔊 Слово", f"catalogue:audio-word:{item['id']}"),
+                   ("🔊 Пример", f"catalogue:audio-example:{item['id']}"),
                    ("➡️ Следующее слово", f"catalogue:donecard:{item['id']}")]
         buttons += [("⏸ Пауза", "catalogue:pause"), ("🏁 Завершить", "catalogue:finish"), ("↩️ Меню", "catalogue:menu")]
         return text, buttons
@@ -325,12 +331,15 @@ async def _new_tg_show(chat_id,user_id,key):
         await tg_bot.send_message(chat_id,"🎉 Занятие завершено!\n"+summary+text,reply_markup=kb,parse_mode="HTML")
         return
     # Keep the study chat clean: remove the previous card and its voice message.
-    audio_message_id = session.get("last_audio_msg_id")
-    if audio_message_id:
+    audio_message_ids = list(session.get("last_audio_msg_ids") or [])
+    if session.get("last_audio_msg_id") and session["last_audio_msg_id"] not in audio_message_ids:
+        audio_message_ids.append(session["last_audio_msg_id"])
+    for audio_message_id in audio_message_ids:
         try:
             await tg_bot.delete_message(chat_id, audio_message_id)
         except Exception:
             pass
+    session["last_audio_msg_ids"] = []
     session["last_audio_msg_id"] = None
     text,buttons=_new_catalogue_render(session)
     text=_new_plain_text(text)
@@ -499,14 +508,19 @@ async def tg_new_catalogue_action(cb: CallbackQuery):
         await cb.answer()
         await _new_tg_show(cb.message.chat.id, cb.from_user.id, key)
         return
-    if action=="audio":
+    if action in ("audio", "audio-word", "audio-example"):
         item=session["queue"][0]
         if session.get("mode") == "exam" or int(parts[2]) != int(item["id"]) or item.get("item_type") not in ("word", "phrase"):
             await cb.answer("Аудио недоступно для этого вопроса", show_alert=True); return
+        content = item.get("content") if isinstance(item.get("content"), dict) else {}
+        audio_text = str(item.get("title") or "").strip() if action != "audio-example" else str(item.get("example") or content.get("example") or "").strip()
+        if not audio_text:
+            await cb.answer("Пример отсутствует", show_alert=True); return
         await cb.answer("Готовлю произношение…")
         try:
-            audio_path = await asyncio.to_thread(tts.get_audio_path, str(item.get("title") or "").strip(), int(item["id"]))
+            audio_path = await asyncio.to_thread(tts.get_audio_path, audio_text, int(item["id"]))
             voice_msg = await tg_bot.send_voice(cb.message.chat.id, FSInputFile(audio_path))
+            session.setdefault("last_audio_msg_ids", []).append(voice_msg.message_id)
             session["last_audio_msg_id"] = voice_msg.message_id
         except Exception as exc:
             print(f"[TTS] Telegram on-demand audio failed: {exc}")
@@ -579,13 +593,16 @@ async def _tg_delete_last(session: dict | None, chat_id: int):
     except Exception:
         pass
     session["last_msg_id"] = None
-    audio_id = session.get("last_audio_msg_id")
-    if audio_id:
+    audio_ids = list(session.get("last_audio_msg_ids") or [])
+    if session.get("last_audio_msg_id") and session["last_audio_msg_id"] not in audio_ids:
+        audio_ids.append(session["last_audio_msg_id"])
+    for audio_id in audio_ids:
         try:
             await tg_bot.delete_message(chat_id, audio_id)
         except Exception:
             pass
-        session["last_audio_msg_id"] = None
+    session["last_audio_msg_ids"] = []
+    session["last_audio_msg_id"] = None
 
 
 @dp.message(Command("start", "menu"))
@@ -979,13 +996,17 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
             bot.answer_callback_query(query_id=query_id,text="Готово")
             _new_vk_show(chat_id,s_key)
             return
-        if action=="audio":
+        if action in ("audio", "audio-word", "audio-example"):
             item=session["queue"][0]
             if session.get("mode") == "exam" or int(parts[2]) != int(item["id"]) or item.get("item_type") not in ("word", "phrase"):
                 bot.answer_callback_query(query_id=query_id,text="Аудио недоступно",show_alert=True); return
+            content=item.get("content") if isinstance(item.get("content"),dict) else {}
+            audio_text=str(item.get("title") or "").strip() if action != "audio-example" else str(item.get("example") or content.get("example") or "").strip()
+            if not audio_text:
+                bot.answer_callback_query(query_id=query_id,text="Пример отсутствует",show_alert=True); return
             bot.answer_callback_query(query_id=query_id,text="Готовлю произношение…")
             try:
-                audio_path=tts.get_audio_path(str(item.get("title") or "").strip(),int(item["id"]))
+                audio_path=tts.get_audio_path(audio_text,int(item["id"]))
                 response=bot.send_voice(chat_id=chat_id,file_path=audio_path)
                 _vk_track_message(session,response)
             except Exception as exc:
