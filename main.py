@@ -782,6 +782,8 @@ def vk_message_cb(bot: VkWorkspaceBot, chat_id: str, text: str):
         db.record_learning_item_answer(study_session["user_id"],item["id"],skill,correct,clean_text[:4000],expected,study_session.get("session_id"))
         db.refresh_user_skill_level(study_session["user_id"],skill)
         study_session["queue"].pop(0); study_session["total_answered"]+=1; study_session["correct_count"]+=int(correct); study_session["exam_mistakes"]+=int(not correct); study_session["awaiting_text_item_id"]=None
+        if study_session.get("mode") != "exam" and not study_session["queue"] and study_session.get("batch_ids"):
+            study_session["batch_complete"] = True
         _new_catalogue_snapshot(study_session)
         bot.send_text(chat_id=chat_id,text="Ответ принят." if correct else f"Ответ записан. Ожидалось: {expected or 'проверь материал и пример'}.")
         _new_vk_show(chat_id,study_key)
@@ -988,6 +990,8 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
         db.record_learning_item_answer(session["user_id"],item["id"],skill,correct,answer,expected,session.get("session_id"))
         db.refresh_user_skill_level(session["user_id"],skill)
         session["queue"].pop(0); session["total_answered"]+=1; session["correct_count"]+=int(correct); session["exam_mistakes"]+=int(not correct); session["answer_options"]=[]
+        if session.get("mode") != "exam" and not session["queue"] and session.get("batch_ids"):
+            session["batch_complete"] = True
         _new_catalogue_snapshot(session); bot.answer_callback_query(query_id=query_id,text="Ответ записан"); _new_vk_show(chat_id,s_key); return
 
     if cb_data == "link:gen":
