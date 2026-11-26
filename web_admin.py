@@ -401,6 +401,57 @@ def learning_items_from_payload(payload):
 
 
 
+def _chunks(values, size=500):
+    for offset in range(0, len(values), size):
+        yield values[offset:offset + size]
+
+
+def _delete_learning_dependents(item_ids, session_ids=None):
+    """Explicitly remove progress/history before catalogue rows (works with legacy FK schemas)."""
+    clean_ids = sorted({int(value) for value in item_ids if value is not None})
+    session_ids = sorted({int(value) for value in (session_ids or []) if value is not None})
+    for chunk in _chunks(clean_ids):
+        db.table("answer_events").delete().in_("item_id", chunk).execute()
+        db.table("user_item_progress").delete().in_("item_id", chunk).execute()
+    for chunk in _chunks(session_ids):
+        db.table("exam_attempts").delete().in_("session_id", chunk).execute()
+        db.table("learning_sessions").delete().in_("id", chunk).execute()
+
+
+def _sessions_touching_items(item_ids):
+    """Find saved sessions whose current item or queued items reference deleted catalogue rows."""
+    wanted = {int(value) for value in item_ids}
+    if not wanted:
+        return []
+    rows, start = [], 0
+    while True:
+        batch = (db.table("learning_sessions").select("id,current_item_id,queue")
+                 .order("id").range(start, start + 999).execute().data or [])
+        rows.extend(batch)
+        if len(batch) < 1000:
+            break
+        start += 1000
+        if start >= 50000:
+            raise ValueError("Session cleanup safety limit is 50,000 rows")
+    affected = []
+    for row in rows:
+        queue = row.get("queue") if isinstance(row.get("queue"), list) else []
+        refs = set()
+        for value in queue:
+            try:
+                refs.add(int(value))
+            except (TypeError, ValueError):
+                pass
+        try:
+            current = int(row.get("current_item_id"))
+            refs.add(current)
+        except (TypeError, ValueError):
+            pass
+        if refs & wanted:
+            affected.append(int(row["id"]))
+    return affected
+
+
 @app.post("/api/learning-items/bulk-delete")
 @auth
 def bulk_delete_learning_items():
@@ -443,15 +494,12 @@ def bulk_delete_learning_items():
             offset += 1000
             if offset >= 50000:
                 raise ValueError("Достигнут лимит 50 000 материалов за операцию")
-        # Explicitly clear dependent learner rows first. Older databases may not
-        # have the ON DELETE CASCADE constraints from the latest SQL migration.
-        delete_item_dependents(ids)
-        deleted = 0
-        for offset in range(0, len(ids), 500):
-            chunk = ids[offset:offset + 500]
-            result = db.table("learning_items").delete().in_("id", chunk).execute()
-            deleted += len(result.data or [])
-        return jsonify(ok=True, deleted=deleted, item_type=item_type)
+        affected_sessions = _sessions_touching_items(ids)
+        _delete_learning_dependents(ids, affected_sessions)
+        for chunk in _chunks(ids):
+            db.table("learning_items").delete().in_("id", chunk).execute()
+        return jsonify(ok=True, deleted=len(ids), item_type=item_type,
+                       deleted_sessions=len(affected_sessions))
     except Exception as exc:
         app.logger.exception("Could not bulk-delete learning items")
         return jsonify(error=f"Не удалось удалить материалы раздела {item_type}: {type(exc).__name__}: {exc}"), 503
@@ -620,7 +668,6 @@ def reset_catalogue():
     raw = request.get_json(silent=True) or {}
     if raw.get("confirmation") != "УДАЛИТЬ ВСЁ":
         return jsonify(error="Требуется точное подтверждение «УДАЛИТЬ ВСЁ»"), 400
-    expected = raw.get("expected_counts") if isinstance(raw.get("expected_counts"), dict) else {}
     try:
         def fetch_all_ids(table_name):
             rows, start = [], 0
@@ -633,29 +680,32 @@ def reset_catalogue():
                 if start >= 50000:
                     raise ValueError("Catalogue reset safety limit is 50,000 rows per table")
             return rows
+
         items = fetch_all_ids("learning_items")
         courses = fetch_all_ids("learning_courses")
         categories = fetch_all_ids("learning_categories")
+        item_ids = [int(row["id"]) for row in items]
+        session_rows = fetch_all_ids("learning_sessions")
+        session_ids = [int(row["id"]) for row in session_rows]
         actual = {"items": len(items), "courses": len(courses), "categories": len(categories)}
-        if expected != actual:
-            return jsonify(error="Каталог изменился после просмотра. Обнови сводку и повтори подтверждение.", counts=actual), 409
-        # A full catalogue reset also removes learner records tied to this catalogue.
-        # Do this explicitly: legacy installations may lack CASCADE constraints.
-        item_ids = [int(row["id"]) for row in items if row.get("id") is not None]
-        delete_item_dependents(item_ids)
-        # Exam attempts reference learning sessions, so remove attempts first.
-        db.table("exam_attempts").delete().neq("id", 0).execute()
-        db.table("learning_sessions").delete().neq("id", 0).execute()
-        db.table("user_skill_levels").delete().neq("id", 0).execute()
-        # Delete in dependency order, in bounded chunks.
-        for table_name, rows in [("learning_items", items), ("learning_courses", courses), ("learning_categories", categories)]:
+        expected = raw.get("expected_counts")
+        if isinstance(expected, dict) and expected != actual:
+            return jsonify(error="Каталог изменился после загрузки сводки. Обнови страницу и повтори подтверждение.", counts=actual), 409
+
+        # Explicit cleanup is intentional: older installations may have non-cascading FK constraints.
+        _delete_learning_dependents(item_ids, session_ids)
+        for table_name, rows in (("learning_items", items),
+                                 ("learning_courses", courses),
+                                 ("learning_categories", categories)):
             ids = [int(row["id"]) for row in rows if row.get("id") is not None]
-            for offset in range(0, len(ids), 500):
-                db.table(table_name).delete().in_("id", ids[offset:offset+500]).execute()
-        return jsonify(ok=True, deleted=actual, note="Удалены материалы, история ответов, прогресс, занятия и экзамены; аккаунты пользователей и настройки сохранены")
+            for chunk in _chunks(ids):
+                db.table(table_name).delete().in_("id", chunk).execute()
+        return jsonify(ok=True, deleted=actual,
+                       note="История ответов, прогресс, занятия и экзамены каталога удалены; аккаунты и настройки пользователей сохранены")
     except Exception as exc:
         app.logger.exception("Could not reset learning catalogue")
-        return jsonify(error=f"Очистка не завершена: {type(exc).__name__}: {exc}. Проверь SQL-миграции и связи таблиц."), 503
+        return jsonify(error=f"Очистка не завершена: {type(exc).__name__}: {exc}. Проверь миграцию migration-learning-delete-cleanup.sql."), 503
+
 
 @app.get("/api/dashboard/summary")
 @auth
