@@ -121,7 +121,8 @@ def _new_catalogue_render(session):
                 text += f"\\n\\n{explanation}"
             session["answer_options"] = []
             session["current_expected_answer"] = str(item.get("translation") or "")
-            buttons = [("➡️ Посмотреть в контексте", f"catalogue:nextstage:{item['id']}")]
+            buttons = [("➡️ Посмотреть в контексте", f"catalogue:nextstage:{item['id']}"),
+                       ("🔊 Прослушать произношение", f"catalogue:audio:{item['id']}")]
         else:
             example = html_escape(str(item.get("example") or content.get("example") or "").strip(), quote=False)
             example_translation = html_escape(str(item.get("example_translation") or content.get("example_translation") or "").strip(), quote=False)
