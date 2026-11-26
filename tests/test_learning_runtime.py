@@ -43,6 +43,12 @@ class LearningRuntimeTests(unittest.TestCase):
         self.assertEqual(restored["status"], "paused")
         self.assertEqual(restored["awaiting_text_item_id"], 3)
 
+    def test_spaced_review_intervals_follow_confirmation_schedule(self):
+        from learning_runtime import review_interval_hours
+        self.assertEqual([review_interval_hours(i) for i in range(1, 7)], [24, 72, 168, 336, 720, 1440])
+        self.assertEqual(review_interval_hours(99), 1440)
+        self.assertEqual(review_interval_hours(0), 24)
+
     def test_restore_rejects_completed_session(self):
         with self.assertRaises(ValueError):
             restore_session({"status": "completed", "queue": []}, [])
