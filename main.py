@@ -171,19 +171,19 @@ def _new_catalogue_render(session):
             pronunciation = str(content.get("pronunciation_ru") or "").strip()
             ipa = str(content.get("pronunciation_ipa") or content.get("ipa") or "").strip()
             explanation = str(content.get("explanation") or content.get("meaning_note") or "").strip()
-            text += f"\\n\\n{title}"
+            text += f"\n\n{title}"
             if pronunciation:
-                text += f"\\n🔤 {pronunciation}"
+                text += f"\n🔤 {pronunciation}"
             else:
-                text += "\\n⚠️ Транскрипция не добавлена."
+                text += "\n⚠️ Транскрипция не добавлена."
             if ipa:
-                text += f"\\nIPA: {ipa}"
+                text += f"\nIPA: {ipa}"
             if pos:
-                text += f"\\nЧасть речи: {pos}"
+                text += f"\nЧасть речи: {pos}"
             if translation:
-                text += f"\\n\\nПеревод: {translation}"
+                text += f"\n\nПеревод: {translation}"
             if explanation:
-                text += f"\\n\\n💡 {explanation}"
+                text += f"\n\n💡 {explanation}"
             session["answer_options"] = []
             session["current_expected_answer"] = str(item.get("translation") or "")
             buttons = [("➡️ Посмотреть в контексте", f"catalogue:nextstage:{item['id']}"),
@@ -192,13 +192,13 @@ def _new_catalogue_render(session):
             example = str(item.get("example") or content.get("example") or "").strip()
             example_translation = str(item.get("example_translation") or content.get("example_translation") or "").strip()
             usage = str(content.get("usage_note") or "").strip()
-            text += f"\\n\\n{title} — контекст"
+            text += f"\n\n{title} — контекст"
             if example:
-                text += f"\\n\\n💬 {example}"
+                text += f"\n\n💬 {example}"
             if example_translation:
-                text += f"\\n\\nПеревод: {example_translation}"
+                text += f"\n\nПеревод: {example_translation}"
             if usage:
-                text += f"\\n\\nℹ️ {usage}"
+                text += f"\n\nℹ️ {usage}"
             session["answer_options"] = []
             buttons = [("⏭️ Следующее слово", f"catalogue:donecard:{item['id']}"),
                        ("↻ Повторить карточку", f"catalogue:repeatcard:{item['id']}")]
