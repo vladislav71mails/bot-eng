@@ -433,8 +433,9 @@ def bulk_delete_learning_items():
                 raise ValueError("Достигнут лимит 50 000 материалов за операцию")
         deleted = 0
         for offset in range(0, len(ids), 500):
-            result = db.table("learning_items").delete().in_("id", ids[offset:offset + 500]).execute()
-            deleted += len(result.data or [])
+            chunk = ids[offset:offset + 500]
+            db.table("learning_items").delete().in_("id", chunk).execute()
+            deleted += len(chunk)
         return jsonify(ok=True, deleted=deleted, item_type=item_type)
     except Exception as exc:
         app.logger.exception("Could not bulk-delete learning items")
