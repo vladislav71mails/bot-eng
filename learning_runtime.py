@@ -23,6 +23,7 @@ def serialize_session(session: dict) -> tuple[list[int], dict]:
     state = {
         "mode": str(session.get("mode") or "mixed")[:40],
         "total_answered": max(0, int(session.get("total_answered") or 0)),
+        "cards_viewed": max(0, int(session.get("cards_viewed") or 0)),
         "correct_count": max(0, int(session.get("correct_count") or 0)),
         "exam_mistakes": max(0, int(session.get("exam_mistakes") or 0)),
         "seen_item_ids": [],
@@ -88,6 +89,7 @@ def restore_session(record: dict, published_items: list[dict]) -> dict:
         "mode": str(state.get("mode") or record.get("session_type") or "mixed"),
         "queue": queue,
         "total_answered": max(0, int(state.get("total_answered") or record.get("answered_count") or 0)),
+        "cards_viewed": max(0, int(state.get("cards_viewed") or 0)),
         "correct_count": max(0, int(state.get("correct_count") or record.get("correct_count") or 0)),
         "exam_mistakes": max(0, int(state.get("exam_mistakes") or 0)),
         "seen_cards": seen,
