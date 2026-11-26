@@ -164,44 +164,47 @@ def _new_catalogue_render(session):
 
     questions = []
     if not is_exam and kind in ("word", "phrase"):
-        stage = int(session.get("card_stage") or 0)
-        if stage == 0:
-            translation = str(item.get("translation") or "").strip()
-            pos = str(content.get("part_of_speech") or content.get("pos") or "").strip()
-            pronunciation = str(content.get("pronunciation_ru") or "").strip()
-            ipa = str(content.get("pronunciation_ipa") or content.get("ipa") or "").strip()
-            explanation = str(content.get("explanation") or content.get("meaning_note") or "").strip()
-            text += f"\n\n{title}"
-            if pronunciation:
-                text += f"\n🔤 {pronunciation}"
-            else:
-                text += "\n⚠️ Транскрипция не добавлена."
-            if ipa:
-                text += f"\nIPA: {ipa}"
-            if pos:
-                text += f"\nЧасть речи: {pos}"
-            if translation:
-                text += f"\n\nПеревод: {translation}"
-            if explanation:
-                text += f"\n\n💡 {explanation}"
-            session["answer_options"] = []
-            session["current_expected_answer"] = str(item.get("translation") or "")
-            buttons = [("➡️ Посмотреть в контексте", f"catalogue:nextstage:{item['id']}"),
-                       ("🔊 Прослушать произношение", f"catalogue:audio:{item['id']}")]
+        translation = str(item.get("translation") or "").strip()
+        pos_raw = str(content.get("part_of_speech") or content.get("pos") or "").strip().lower()
+        pos_map = {
+            "noun": "существительное", "verb": "глагол", "adverb": "наречие",
+            "adjective": "прилагательное", "adj": "прилагательное", "adv": "наречие",
+            "pronoun": "местоимение", "preposition": "предлог", "conjunction": "союз",
+            "interjection": "междометие", "determiner": "определитель",
+            "article": "артикль", "noun / verb": "существительное / глагол",
+            "verb / noun": "глагол / существительное",
+        }
+        pos = pos_map.get(pos_raw, pos_raw)
+        pronunciation = str(content.get("pronunciation_ru") or "").strip()
+        ipa = str(content.get("pronunciation_ipa") or content.get("ipa") or "").strip()
+        explanation = str(content.get("explanation") or content.get("meaning_note") or "").strip()
+        example = str(item.get("example") or content.get("example") or "").strip()
+        example_translation = str(item.get("example_translation") or content.get("example_translation") or "").strip()
+        usage = str(content.get("usage_note") or "").strip()
+        text += f"\n\n{title}"
+        if pronunciation:
+            text += f"\n🔤 {pronunciation}"
         else:
-            example = str(item.get("example") or content.get("example") or "").strip()
-            example_translation = str(item.get("example_translation") or content.get("example_translation") or "").strip()
-            usage = str(content.get("usage_note") or "").strip()
-            text += f"\n\n{title} — контекст"
-            if example:
-                text += f"\n\n💬 {example}"
-            if example_translation:
-                text += f"\n\nПеревод: {example_translation}"
-            if usage:
-                text += f"\n\nℹ️ {usage}"
-            session["answer_options"] = []
-            buttons = [("⏭️ Следующее слово", f"catalogue:donecard:{item['id']}"),
-                       ("↻ Повторить карточку", f"catalogue:repeatcard:{item['id']}")]
+            text += "\n⚠️ Транскрипция не добавлена."
+        if ipa:
+            text += f"\nIPA: {ipa}"
+        if pos:
+            text += f"\nЧасть речи: {pos}"
+        if translation:
+            text += f"\n\nПеревод: {translation}"
+        if explanation:
+            text += f"\n\n💡 {explanation}"
+        if example:
+            text += f"\n\n💬 {example}"
+        if example_translation:
+            text += f"\n{example_translation}"
+        if usage:
+            text += f"\n\nℹ️ {usage}"
+        session["answer_options"] = []
+        session["current_expected_answer"] = str(item.get("translation") or "")
+        buttons = [("🔊 Прослушать произношение", f"catalogue:audio:{item['id']}"),
+                   ("🔁 Повторить карточку", f"catalogue:repeatcard:{item['id']}"),
+                   ("➡️ Следующее слово", f"catalogue:donecard:{item['id']}")]
         buttons += [("⏸ Пауза", "catalogue:pause"), ("🏁 Завершить", "catalogue:finish"), ("↩️ Меню", "catalogue:menu")]
         return text, buttons
 
@@ -317,19 +320,29 @@ async def _new_tg_show(chat_id,user_id,key):
         await tg_bot.send_message(chat_id,"🎉 Занятие завершено!\n"+summary+text,reply_markup=kb,parse_mode="HTML")
         return
     # Keep the study chat clean: remove the previous card and its voice message.
-    old_message_ids = [message_id for message_id in (session.get("last_msg_id"), session.get("last_audio_msg_id")) if message_id]
-    if old_message_ids:
-        async def delete_old_message(message_id):
-            try:
-                await tg_bot.delete_message(chat_id, message_id)
-            except Exception:
-                pass
-        await asyncio.gather(*(delete_old_message(message_id) for message_id in old_message_ids))
-    session["last_msg_id"] = None
+    audio_message_id = session.get("last_audio_msg_id")
+    if audio_message_id:
+        try:
+            await tg_bot.delete_message(chat_id, audio_message_id)
+        except Exception:
+            pass
     session["last_audio_msg_id"] = None
     text,buttons=_new_catalogue_render(session)
     kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t,callback_data=c)] for t,c in buttons])
     await asyncio.to_thread(_new_catalogue_snapshot, session)
+    previous_card_id = session.get("last_msg_id")
+    if previous_card_id:
+        try:
+            await tg_bot.edit_message_text(text=text, chat_id=chat_id, message_id=previous_card_id, reply_markup=kb)
+            return
+        except Exception as exc:
+            if "message is not modified" in str(exc).lower():
+                return
+            print(f"[Study] Telegram card edit failed, sending replacement: {exc}")
+            try:
+                await tg_bot.delete_message(chat_id, previous_card_id)
+            except Exception:
+                pass
     sent = await tg_bot.send_message(chat_id,text,reply_markup=kb)
     session["last_msg_id"] = sent.message_id
 
