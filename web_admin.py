@@ -7,7 +7,7 @@ from functools import wraps
 from flask import Response
 import json
 import time
-from datetime import timedelta
+from datetime import datetime, timezone, timedelta
 
 from dotenv import load_dotenv
 from flask import Flask, jsonify, request, session, render_template
@@ -632,6 +632,12 @@ def reset_catalogue():
         actual = {"items": len(items), "courses": len(courses), "categories": len(categories)}
         if expected != actual:
             return jsonify(error="Каталог изменился после просмотра. Обнови сводку и повтори подтверждение.", counts=actual), 409
+        # Close active learning sessions before deleting their catalogue queue.
+        now = datetime.now(timezone.utc).isoformat()
+        db.table("learning_sessions").update({
+            "status": "abandoned", "queue": [], "state": {"catalogue_reset": True},
+            "ended_at": now, "updated_at": now,
+        }).in_("status", ["active", "paused"]).execute()
         # Delete in bounded chunks to avoid oversized REST requests.
         for table_name, rows in [("learning_items", items), ("learning_courses", courses), ("learning_categories", categories)]:
             ids = [int(row["id"]) for row in rows if row.get("id") is not None]
