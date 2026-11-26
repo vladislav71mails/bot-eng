@@ -61,7 +61,7 @@ def _new_catalogue_session(user_id, platform, mode, item_type=None, period="all"
         return None
     session = {"user_id":user_id,"platform":platform,"mode":mode,"queue":items,
                "catalogue":db.get_all_published_learning_items(),"seen_cards":set(),
-               "total_answered":0,"correct_count":0,"exam_mistakes":0,"answer_options":[],
+               "total_answered":0,"cards_viewed":0,"correct_count":0,"exam_mistakes":0,"answer_options":[],
                "batch_ids":[int(x["id"]) for x in items] if mode != "exam" else [],
                "item_type":item_type,"course_id":course_id,"batch_complete":False,
                "exam_wrong_item_ids":[]}
@@ -136,7 +136,7 @@ def _new_catalogue_resume(user_id, platform):
     record = db.get_resumable_learning_session(user_id, platform)
     if not record: return None
     session = restore_session(record, db.get_published_learning_items_by_ids(record.get("queue") or []))
-    if not session["queue"]:
+    if not session["queue"] and not session.get("batch_complete"):
         db.update_learning_session(int(record["id"]), status="completed")
         return None
     session.update(user_id=user_id, platform=platform, catalogue=db.get_all_published_learning_items())
@@ -150,7 +150,7 @@ def _new_catalogue_render(session):
     title = html_escape(str(item.get("title") or ""), quote=False)
     body = html_escape(str(item.get("body") or ""), quote=False)
     is_exam = session.get("mode") == "exam"
-    answered = max(0, int(session.get('total_answered') or 0))
+    answered = max(0, int(session.get('total_answered') or 0)) if is_exam else max(0, int(session.get('cards_viewed') or 0))
     remaining_including_current = len(session.get('queue') or [])
     session_total = answered + remaining_including_current
     current_position = answered + 1
@@ -303,8 +303,8 @@ async def _new_tg_show(chat_id,user_id,key):
     if session and not session["queue"] and session.get("mode") == "exam":
         _new_catalogue_snapshot(session,"completed")
         attempt=db.complete_exam_attempt(session["session_id"],session.get("correct_count",0),session.get("exam_mistakes",0))
-        if attempt and not attempt.get("passed") and _new_prepare_exam_retry(session):
-            await tg_bot.send_message(chat_id,"Экзамен не пройден. Ошибочные слова вернул в обучение — повторим их карточками.")
+        if attempt and session.get("exam_wrong_item_ids") and _new_prepare_exam_retry(session):
+            await tg_bot.send_message(chat_id,("Экзамен пройден, но ошибки остались. Вернул эти слова на повторение." if attempt.get("passed") else ("Экзамен пройден, но ошибки остались. Вернул эти слова на повторение." if attempt.get("passed") else "Экзамен не пройден. Ошибочные слова вернул в обучение — повторим их карточками.")))
             await _new_tg_show(chat_id,user_id,key)
             return
     if not session or not session["queue"]:
@@ -466,6 +466,7 @@ async def tg_new_catalogue_action(cb: CallbackQuery):
             session["card_stage"] = 0
         else:
             session["queue"].pop(0)
+            session["cards_viewed"] = int(session.get("cards_viewed") or 0) + 1
             session["card_stage"] = 0
             if not session["queue"]:
                 session["batch_complete"] = True
@@ -508,6 +509,8 @@ async def tg_new_catalogue_action(cb: CallbackQuery):
     db.record_learning_item_answer(session["user_id"],item["id"],skill,correct,answer,expected,session.get("session_id"))
     db.refresh_user_skill_level(session["user_id"],skill)
     session["queue"].pop(0); session["total_answered"]+=1; session["correct_count"]+=int(correct); session["exam_mistakes"]+=int(not correct); session["answer_options"]=[]
+    if session.get("mode") != "exam" and not session["queue"] and session.get("batch_ids"):
+        session["batch_complete"] = True
     _new_catalogue_snapshot(session); await cb.answer("Верно" if correct else "Ответ записан",show_alert=not correct)
     await _new_tg_show(cb.message.chat.id,cb.from_user.id,key)
 
@@ -662,7 +665,9 @@ async def tg_ai_chat_message(message: Message):
         skill=skill_for_item(item)
         db.record_learning_item_answer(study_session["user_id"],item["id"],skill,correct,answer,expected,study_session.get("session_id"))
         db.refresh_user_skill_level(study_session["user_id"],skill)
-        study_session["queue"].pop(0); study_session["total_answered"]+=1; study_session["correct_count"]+=int(correct); study_session["exam_mistakes"]+=int(not correct); study_session["awaiting_text_item_id"]=None; study_session["current_expected_answer"]=""
+        study_session["queue"].pop(0); study_session["total_answered"]+=1; study_session["correct_count"]+=int(correct); study_session["exam_mistakes"]+=int(not correct); study_session["awaiting_text_item_id"]=None
+        if study_session.get("mode") != "exam" and not study_session["queue"] and study_session.get("batch_ids"):
+            study_session["batch_complete"] = True; study_session["current_expected_answer"]=""
         _new_catalogue_snapshot(study_session)
         await message.answer("✅ Ответ принят." if correct else f"❌ Ответ записан. Ожидалось: {expected or 'проверь материал и пример'}.")
         await _new_tg_show(message.chat.id,message.from_user.id,study_key)
@@ -938,6 +943,7 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
                 session["card_stage"] = 0
             else:
                 session["queue"].pop(0)
+                session["cards_viewed"] = int(session.get("cards_viewed") or 0) + 1
                 session["card_stage"] = 0
                 if not session["queue"]:
                     session["batch_complete"] = True
