@@ -158,7 +158,7 @@ def _new_catalogue_render(session):
     current_position = answered + 1
     remaining_after_current = max(0, remaining_including_current - 1)
     text = (
-        f"📚 <b>{current_position}/{session_total}</b>  ·  {item.get('level', 'A1')}  ·  {kind}\n"
+        f"📚 {current_position}/{session_total}  ·  {item.get('level', 'A1')}  ·  {kind}\n"
         f"━━━━━━━━━━━━\n"
     )
 
@@ -166,22 +166,22 @@ def _new_catalogue_render(session):
     if not is_exam and kind in ("word", "phrase"):
         stage = int(session.get("card_stage") or 0)
         if stage == 0:
-            translation = html_escape(str(item.get("translation") or "").strip(), quote=False)
-            pos = html_escape(str(content.get("part_of_speech") or content.get("pos") or "").strip(), quote=False)
-            pronunciation = html_escape(str(content.get("pronunciation_ru") or "").strip(), quote=False)
-            ipa = html_escape(str(content.get("pronunciation_ipa") or content.get("ipa") or "").strip(), quote=False)
-            explanation = html_escape(str(content.get("explanation") or content.get("meaning_note") or "").strip(), quote=False)
-            text += f"\\n<b>{title}</b>"
+            translation = str(item.get("translation") or "").strip()
+            pos = str(content.get("part_of_speech") or content.get("pos") or "").strip()
+            pronunciation = str(content.get("pronunciation_ru") or "").strip()
+            ipa = str(content.get("pronunciation_ipa") or content.get("ipa") or "").strip()
+            explanation = str(content.get("explanation") or content.get("meaning_note") or "").strip()
+            text += f"\\n\\n{title}"
             if pronunciation:
-                text += f"\\n<code>/{pronunciation}/</code>"
+                text += f"\\n🔤 {pronunciation}"
             else:
                 text += "\\n⚠️ Транскрипция не добавлена."
             if ipa:
-                text += f"\\n<i>IPA: {ipa}</i>"
+                text += f"\\nIPA: {ipa}"
             if pos:
-                text += f"\\n<i>{pos}</i>"
+                text += f"\\nЧасть речи: {pos}"
             if translation:
-                text += f"\\n\\n<b>Перевод:</b> {translation}"
+                text += f"\\n\\nПеревод: {translation}"
             if explanation:
                 text += f"\\n\\n💡 {explanation}"
             session["answer_options"] = []
@@ -189,19 +189,19 @@ def _new_catalogue_render(session):
             buttons = [("➡️ Посмотреть в контексте", f"catalogue:nextstage:{item['id']}"),
                        ("🔊 Прослушать произношение", f"catalogue:audio:{item['id']}")]
         else:
-            example = html_escape(str(item.get("example") or content.get("example") or "").strip(), quote=False)
-            example_translation = html_escape(str(item.get("example_translation") or content.get("example_translation") or "").strip(), quote=False)
-            usage = html_escape(str(content.get("usage_note") or "").strip(), quote=False)
-            text += f"\\n\\n<b>{title}</b> — контекст"
+            example = str(item.get("example") or content.get("example") or "").strip()
+            example_translation = str(item.get("example_translation") or content.get("example_translation") or "").strip()
+            usage = str(content.get("usage_note") or "").strip()
+            text += f"\\n\\n{title} — контекст"
             if example:
                 text += f"\\n\\n💬 {example}"
             if example_translation:
-                text += f"\\n<blockquote>{example_translation}</blockquote>"
+                text += f"\\n\\nПеревод: {example_translation}"
             if usage:
                 text += f"\\n\\nℹ️ {usage}"
             session["answer_options"] = []
             buttons = [("⏭️ Следующее слово", f"catalogue:donecard:{item['id']}"),
-                       ("↻ Повторить карточки", f"catalogue:repeatcard:{item['id']}")]
+                       ("↻ Повторить карточку", f"catalogue:repeatcard:{item['id']}")]
         buttons += [("⏸ Пауза", "catalogue:pause"), ("🏁 Завершить", "catalogue:finish"), ("↩️ Меню", "catalogue:menu")]
         return text, buttons
 
