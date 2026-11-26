@@ -543,6 +543,65 @@ def permanently_delete_learning_category(category_id):
         app.logger.exception("Could not permanently delete learning category")
         return jsonify(error="Не удалось удалить категорию. Проверь связанные курсы."), 409
 
+@app.delete("/api/learning-items/<int:item_id>/permanent")
+@auth
+def permanently_delete_learning_item(item_id):
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    try:
+        result = db.table("learning_items").delete().eq("id", item_id).execute()
+        if not result.data:
+            return jsonify(error="Материал не найден"), 404
+        return jsonify(ok=True, deleted_id=item_id)
+    except Exception:
+        app.logger.exception("Could not permanently delete learning item")
+        return jsonify(error="Удаление не удалось. Возможно, материал связан с историей обучения; сначала экспортируй резервную копию."), 409
+
+@app.delete("/api/courses/<int:course_id>")
+@auth
+def permanently_delete_learning_course(course_id):
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    try:
+        exists = db.table("learning_courses").select("id,title").eq("id", course_id).limit(1).execute().data or []
+        if not exists:
+            return jsonify(error="Курс не найден"), 404
+        db.table("learning_items").update({"course_id": None}).eq("course_id", course_id).execute()
+        result = db.table("learning_courses").delete().eq("id", course_id).execute()
+        if not result.data:
+            return jsonify(error="Курс не удалён"), 409
+        return jsonify(ok=True, deleted_course=exists[0])
+    except Exception:
+        app.logger.exception("Could not permanently delete learning course")
+        return jsonify(error="Не удалось удалить курс. Экспортируй каталог и проверь связи."), 409
+
+@app.delete("/api/learning-categories/<int:category_id>")
+@auth
+def permanently_delete_learning_category(category_id):
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    try:
+        exists = db.table("learning_categories").select("id,name").eq("id", category_id).limit(1).execute().data or []
+        if not exists:
+            return jsonify(error="Категория не найдена"), 404
+        db.table("learning_courses").update({"category_id": None}).eq("category_id", category_id).execute()
+        result = db.table("learning_categories").delete().eq("id", category_id).execute()
+        if not result.data:
+            return jsonify(error="Категория не удалена"), 409
+        return jsonify(ok=True, deleted_category=exists[0])
+    except Exception:
+        app.logger.exception("Could not permanently delete learning category")
+        return jsonify(error="Не удалось удалить категорию. Проверь связанные курсы."), 409
+
 @app.post("/api/catalogue/reset")
 @auth
 def reset_catalogue():
