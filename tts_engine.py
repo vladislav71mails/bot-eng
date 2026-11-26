@@ -22,7 +22,8 @@ class LocalTTS:
 
     def get_audio_path(self, text: str, word_id: int) -> str:
         """Генерирует аудиофайл и кэширует его, чтобы не тратить ресурсы повторно."""
-        file_path = CACHE_DIR / f"word_{word_id}.ogg"
+        text_hash = hashlib.sha1(text.encode("utf-8")).hexdigest()[:10]
+        file_path = CACHE_DIR / f"word_{word_id}_{text_hash}.ogg"
         if file_path.exists():
             return str(file_path)
 
