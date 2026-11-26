@@ -13,6 +13,8 @@
       "example": "Tuesday at six? — That works for me.",
       "example_translation": "Во вторник в шесть? — Меня устраивает.",
       "content": {
+        "pronunciation_ru": "зэт уёркс фэр ми",
+        "pronunciation_note": "Звук th в that произносится с кончиком языка между зубами; в быстрой речи works for me звучит слитно.",
         "register": "neutral, conversational",
         "function": "accepting a suggestion",
         "alternatives": [
