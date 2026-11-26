@@ -188,6 +188,7 @@ def validate_learning_item(raw):
             "example": row["example"],
             "example_translation": row["example_translation"],
             "content.pronunciation_ru": str(row["content"].get("pronunciation_ru") or "").strip(),
+            "content.example_pronunciation_ru": str(row["content"].get("example_pronunciation_ru") or "").strip(),
         }
         missing = [name for name, value in required_fields.items() if not str(value or "").strip()]
         if missing:
@@ -196,6 +197,7 @@ def validate_learning_item(raw):
         if len(note) > 600:
             return None, "Подсказка произношения не должна превышать 600 символов"
         row["content"]["pronunciation_ru"] = str(row["content"].get("pronunciation_ru") or "").strip()
+        row["content"]["example_pronunciation_ru"] = str(row["content"].get("example_pronunciation_ru") or "").strip()
         row["content"]["pronunciation_note"] = note
     if row["audio_url"]:
         from urllib.parse import urlparse
@@ -584,7 +586,7 @@ content.pronunciation_ru — ОБЯЗАТЕЛЬНАЯ русская фонет�
     "phrase": """Ты — эксперт по разговорному английскому и CEFR. Создай учебный набор устойчивых выражений, phrasal verbs и живых фраз для русскоязычного ученика.
 Верни ТОЛЬКО валидный JSON без markdown, в формате english-learning-catalogue-v1.
 Для каждой phrase обязательны: title (точное выражение), level, status="draft", category, topic, body (объяснение функции/значения на английском), translation (точный русский смысл), example (оригинальный естественный диалог/пример на английском), example_translation (перевод на русский), content.pronunciation_ru, content.example_pronunciation_ru, content.pronunciation_note, content.register, content.function, content.alternatives, content.notes, tags.
-content.pronunciation_ru — ОБЯЗАТЕЛЬНАЯ русская фонетическая транскрипция, удобная для чтения русскоязычным, максимально точно отражающая звучание связной речи; не IPA и не буквенная транслитерация. Указывай ударение знаком ´. Сохраняй редукцию и связки слов, если они естественны. pronunciation_note кратко объясняет только важные неточно передаваемые кириллицей звуки (например, th, английский r, æ/ɜː, schwa, linking); оставляй пустым, если подсказка не нужна. Не копируй copyrighted dialogue/subtitles. Каждая фраза должна иметь конкретный разговорный контекст, не быть просто набором слов.""",
+content.pronunciation_ru — ОБЯЗАТЕЛЬНАЯ русская фонетическая транскрипция самой фразы. content.example_pronunciation_ru — ОБЯЗАТЕЛЬНАЯ отдельная русская фонетическая транскрипция всей английской примерной фразы (поля example), передающая естественное связное произношение, редукции, linking и ударения; не IPA и не буквенная транслитерация. Указывай ударение знаком ´. Не оставляй поле пустым и не заменяй его транскрипцией только заглавного выражения. pronunciation_note кратко объясняет важные звуки, которые кириллица передаёт неточно (например, th, английский r, æ/ɜː, schwa); оставляй пустым, если пояснение не нужно. Не копируй copyrighted dialogue/subtitles. Каждая фраза должна иметь конкретный разговорный контекст, не быть просто набором слов.""",
     "dialogue": """Ты методист английского CEFR. Создай оригинальные учебные диалоги для русскоязычного ученика. Верни только JSON english-learning-catalogue-v1. Каждый item: item_type=dialogue, title, level, status=draft, category, topic, body, translation, example, example_translation, content={speakers, lines:[{speaker,text}], comprehension_questions:[{question,options,correct_answer}]}, tags. Диалоги живые, естественные, с полезной лексикой. Все тексты оригинальные, не копируй сериалы, фильмы или субтитры.""",
     "listening": """Ты методист английского CEFR. Создай оригинальные задания на аудирование для русскоязычного ученика. Верни только JSON english-learning-catalogue-v1. Каждый item: item_type=listening, title, level, status=draft, category, topic, body, translation, example, example_translation, content={transcript,questions:[{question,options,correct_answer}]}, tags. Вопросы проверяют смысл, а варианты правдоподобны. Текст оригинальный, не копируй защищённые материалы.""",
     "grammar": """Ты методист английского CEFR. Создай практический материал по грамматике для русскоязычного ученика. Верни только JSON english-learning-catalogue-v1. Каждый item: item_type=grammar, title, level, status=draft, category, topic, body, translation, example, example_translation, content={rule,structure,common_mistakes,practice:[{question,options,correct_answer}]}, tags. Правило краткое, контрастные примеры, ошибки русскоязычных, упражнения с ответами. Не создавай дубликаты тем."""
