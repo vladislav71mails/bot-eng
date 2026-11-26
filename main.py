@@ -443,6 +443,7 @@ async def tg_new_catalogue_action(cb: CallbackQuery):
             session["batch_complete"]=False
             session["card_stage"]=0
             session["total_answered"]=0
+            session["cards_viewed"]=0
         elif action == "addbatch":
             new_items=_new_batch_items(session,session.get("batch_ids") or [])
             if not new_items:
@@ -922,6 +923,7 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
                 session["batch_complete"]=False
                 session["card_stage"]=0
                 session["total_answered"]=0
+                session["cards_viewed"]=0
             elif action == "addbatch":
                 new_items=_new_batch_items(session,session.get("batch_ids") or [])
                 if not new_items:
