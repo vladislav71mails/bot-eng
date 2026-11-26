@@ -100,6 +100,7 @@ def _new_begin_batch_exam(session):
     session["mode"] = "exam"
     session["batch_complete"] = False
     session["total_answered"] = 0
+    session["cards_viewed"] = 0
     session["correct_count"] = 0
     session["exam_mistakes"] = 0
     session["exam_wrong_item_ids"] = []
@@ -124,6 +125,7 @@ def _new_prepare_exam_retry(session):
     session["batch_complete"] = False
     session["card_stage"] = 0
     session["total_answered"] = 0
+    session["cards_viewed"] = 0
     session["correct_count"] = 0
     session["exam_mistakes"] = 0
     session["answer_options"] = []
@@ -304,7 +306,7 @@ async def _new_tg_show(chat_id,user_id,key):
         _new_catalogue_snapshot(session,"completed")
         attempt=db.complete_exam_attempt(session["session_id"],session.get("correct_count",0),session.get("exam_mistakes",0))
         if attempt and session.get("exam_wrong_item_ids") and _new_prepare_exam_retry(session):
-            await tg_bot.send_message(chat_id,("Экзамен пройден, но ошибки остались. Вернул эти слова на повторение." if attempt.get("passed") else ("Экзамен пройден, но ошибки остались. Вернул эти слова на повторение." if attempt.get("passed") else "Экзамен не пройден. Ошибочные слова вернул в обучение — повторим их карточками.")))
+            await tg_bot.send_message(chat_id, "Экзамен пройден, но ошибки остались. Вернул эти слова на повторение." if attempt.get("passed") else "Экзамен не пройден. Ошибочные слова вернул в обучение — повторим их карточками.")
             await _new_tg_show(chat_id,user_id,key)
             return
     if not session or not session["queue"]:
@@ -347,8 +349,8 @@ def _new_vk_show(chat_id,key):
     if session and not session["queue"] and session.get("mode") == "exam":
         _new_catalogue_snapshot(session,"completed")
         attempt=db.complete_exam_attempt(session["session_id"],session.get("correct_count",0),session.get("exam_mistakes",0))
-        if attempt and not attempt.get("passed") and _new_prepare_exam_retry(session):
-            vk_bot.send_text(chat_id=chat_id,text="Экзамен не пройден. Ошибочные слова вернул в обучение — повторим их карточками.")
+        if attempt and session.get("exam_wrong_item_ids") and _new_prepare_exam_retry(session):
+            vk_bot.send_text(chat_id=chat_id,text="Экзамен пройден, но ошибки остались. Вернул эти слова на повторение." if attempt.get("passed") else "Экзамен не пройден. Ошибочные слова вернул в обучение — повторим их карточками.")
             _new_vk_show(chat_id,key)
             return
     if not session or not session["queue"]:
