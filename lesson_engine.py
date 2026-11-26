@@ -179,3 +179,26 @@ def estimate_skill_level(current_level: str, recent_results: list[bool],
         current -= 1
     confidence = min(100.0, count * 5.0)
     return LEVELS[current], round(confidence, 2), count
+
+
+def _answer_variants(expected: str) -> list[str]:
+    """Split explicitly listed accepted translations without splitting normal phrases."""
+    import re
+    import unicodedata
+
+    parts = re.split(r"\s*(?:/|;|\||\n)\s*", str(expected or ""))
+    variants = []
+    for part in parts:
+        value = unicodedata.normalize("NFKC", part).casefold().replace("ё", "е")
+        value = re.sub(r"^[\s\W_]+|[\s\W_]+$", "", value, flags=re.UNICODE)
+        value = re.sub(r"\s+", " ", value).strip()
+        if value and value not in variants:
+            variants.append(value)
+    return variants
+
+
+def answer_is_correct(answer: str, expected: str) -> bool:
+    """Accept any explicitly listed translation variant, but never partial matches."""
+    return bool(_answer_variants(answer)) and bool(
+        set(_answer_variants(answer)) & set(_answer_variants(expected))
+    )
