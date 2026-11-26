@@ -141,8 +141,8 @@ def _new_catalogue_render(session):
             text += f"\n\n💬 <b>Пример:</b> {html_escape(example, quote=False)}"
         if example_translation:
             text += f"\n<blockquote>{html_escape(example_translation, quote=False)}</blockquote>"
-        note = str(content.get("usage_note") or content.get("explanation") or "").strip()
-        note_translation = str(content.get("usage_note_translation") or content.get("explanation_translation") or "").strip()
+        note = "" if is_exam else str(content.get("usage_note") or content.get("explanation") or "").strip()
+        note_translation = "" if is_exam else str(content.get("usage_note_translation") or content.get("explanation_translation") or "").strip()
         if note:
             text += f"\n\nℹ️ {html_escape(note, quote=False)}"
         if note_translation:
