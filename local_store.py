@@ -213,6 +213,14 @@ class Query:
                 if self.max_rows is not None: sql += " LIMIT ? OFFSET ?"; params += [self.max_rows,self.offset]
                 elif self.offset: sql += " LIMIT -1 OFFSET ?"; params += [self.offset]
                 return Result([_decode(x) for x in con.execute(sql,params).fetchall()])
+            if self.action == "delete":
+                key_col = _pk(self.table)
+                prior = con.execute(f'SELECT * FROM "{self.table}"{where}',params).fetchall()
+                con.execute(f'DELETE FROM "{self.table}"{where}',params)
+                deleted = [_decode(x) or {} for x in prior]
+                for olddata in deleted:
+                    _enqueue(con,self.table,"delete",olddata.get(key_col),{})
+                return Result(deleted)
             values = self.payload if isinstance(self.payload,list) else [self.payload]
             output=[]
             for raw in values:
@@ -221,14 +229,6 @@ class Query:
                 if self.table=="users" and not row.get("id"): row["id"]=str(uuid.uuid4())
                 if "created_at" in TABLES[self.table] and "created_at" not in row: row["created_at"]=_now()
                 if "updated_at" in TABLES[self.table] and "updated_at" not in row: row["updated_at"]=_now()
-                if self.action == "delete":
-                    key_col = _pk(self.table)
-                    prior = con.execute(f'SELECT * FROM "{self.table}"{where}',params).fetchall()
-                    con.execute(f'DELETE FROM "{self.table}"{where}',params)
-                    for oldrow in prior:
-                        olddata = _decode(oldrow) or {}
-                        _enqueue(con,self.table,"delete",olddata.get(key_col),{})
-                    continue
                 cols=list(row)
                 vals=[_encode_value(k,row[k]) for k in cols]
                 if self.action == "insert":
