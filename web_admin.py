@@ -11,7 +11,7 @@ from datetime import datetime, timezone, timedelta
 
 from dotenv import load_dotenv
 from flask import Flask, jsonify, request, session, render_template
-from supabase import create_client
+from local_store import supabase as db, start_sync_worker
 
 load_dotenv()
 app = Flask(__name__)
@@ -29,10 +29,9 @@ if os.getenv("WEB_HTTPS_ONLY", "false").lower() == "true":
     app.config["SESSION_COOKIE_SECURE"] = True
 
 password = os.getenv("WEB_ADMIN_PASSWORD", "")
-url = os.getenv("SUPABASE_URL", "")
-# Admin catalogue writes require a privileged server-side key; never expose it to the browser.
-key = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_KEY", "")
-db = create_client(url, key) if url and key else None
+# The administration panel reads/writes the same local SQLite database as both bots.
+# Cloud synchronization runs in the background and is not required for admin operations.
+start_sync_worker()
 
 def auth(fn):
     @wraps(fn)
@@ -44,8 +43,6 @@ def auth(fn):
 
 
 def ready():
-    if db is None:
-        return jsonify(error="Supabase credentials missing"), 503
     return None
 
 
