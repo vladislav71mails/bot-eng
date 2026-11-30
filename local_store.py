@@ -218,9 +218,12 @@ class Query:
                 if "created_at" in TABLES[self.table] and "created_at" not in row: row["created_at"]=_now()
                 if "updated_at" in TABLES[self.table] and "updated_at" not in row: row["updated_at"]=_now()
                 if self.action == "delete":
-                    ids=[r[0] for r in con.execute(f'SELECT id FROM "{self.table}"{where}',params).fetchall()] if "id" in TABLES[self.table] else []
+                    key_col = "id" if "id" in TABLES[self.table] else "user_id"
+                    prior = con.execute(f'SELECT * FROM "{self.table}"{where}',params).fetchall()
                     con.execute(f'DELETE FROM "{self.table}"{where}',params)
-                    for rid in ids: _enqueue(con,self.table,"delete",rid,{})
+                    for oldrow in prior:
+                        olddata = _decode(oldrow) or {}
+                        _enqueue(con,self.table,"delete",olddata.get(key_col),{})
                     continue
                 cols=list(row)
                 vals=[_encode_value(k,row[k]) for k in cols]
@@ -239,13 +242,24 @@ class Query:
                     found=con.execute(f'SELECT * FROM "{self.table}" WHERE '+ " AND ".join(f'"{k}"=?' for k in keys),keyvals).fetchone()
                     row=_decode(found) or row
                 else:
+                    key_col = "id" if "id" in TABLES[self.table] else "user_id"
+                    prior = con.execute(f'SELECT * FROM "{self.table}"{where}',params).fetchall()
                     sets=",".join(f'"{c}"=?' for c in cols)
                     cur=con.execute(f'UPDATE "{self.table}" SET {sets}{where}',vals+params)
                     if cur.rowcount==0: continue
-                rowdb=con.execute(f'SELECT * FROM "{self.table}" WHERE id=?',(row["id"],)).fetchone() if "id" in row else None
+                    for oldrow in prior:
+                        olddata = _decode(oldrow) or {}
+                        key_value = olddata.get(key_col)
+                        rowdb = con.execute(f'SELECT * FROM "{self.table}" WHERE "{key_col}"=?',(key_value,)).fetchone()
+                        saved = _decode(rowdb) if rowdb else olddata
+                        output.append(saved)
+                        _enqueue(con,self.table,"upsert",key_value,saved)
+                    continue
+                key_col = "id" if "id" in TABLES[self.table] else "user_id"
+                rowdb=con.execute(f'SELECT * FROM "{self.table}" WHERE "{key_col}"=?',(row.get(key_col),)).fetchone() if row.get(key_col) is not None else None
                 saved=_decode(rowdb) if rowdb else row
                 output.append(saved)
-                _enqueue(con,self.table,"upsert",saved.get("id",saved.get("user_id")),saved)
+                _enqueue(con,self.table,"upsert",saved.get(key_col),saved)
             return Result(output)
 
 def _enqueue(con, table, operation, row_id, payload):
@@ -282,7 +296,7 @@ def sync_once(batch_size=50):
             payload=json.loads(job["payload"])
             q=remote.table(job["table_name"])
             if job["operation"]=="delete":
-                q.delete().eq("id",int(job["row_id"]) if job["table_name"]!="users" else job["row_id"]).execute()
+                q.delete().eq("user_id" if job["table_name"]=="user_settings" else "id", int(job["row_id"]) if job["table_name"] not in ("users","user_settings") else job["row_id"]).execute()
             else:
                 q.upsert(payload,on_conflict="id" if job["table_name"]!="user_settings" else "user_id").execute()
             with _connect() as con: con.execute("DELETE FROM sync_outbox WHERE id=?",(job["id"],))
