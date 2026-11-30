@@ -38,6 +38,7 @@ AI_TUTOR_SESSIONS: dict[str, list[dict]] = {}
 # Unified catalogue is the primary learner experience.
 from lesson_engine import select_items, make_choices, skill_for_item, answer_is_correct as lesson_engine_answer_is_correct
 from learning_runtime import restore_session
+from local_store import start_sync_worker
 
 def _new_catalogue_session(user_id, platform, mode, item_type=None, period="all", course_id=None):
     items = db.get_all_published_learning_items()
@@ -1150,6 +1151,8 @@ async def study_reminder_loop():
 
 
 async def main():
+    start_sync_worker()
+    print("SQLite local database initialized; cloud sync worker started.")
     print("Запуск VK WorkSpace / VK Teams бота в фоновом потоке...")
     vk_thread = threading.Thread(target=run_vk_bot, daemon=True)
     vk_thread.start()
