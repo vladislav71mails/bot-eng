@@ -207,6 +207,8 @@ class Query:
         with _connect() as con:
             where = " WHERE " + " AND ".join(x[0] for x in self.filters) if self.filters else ""
             params=[p for f in self.filters for p in f[2]]
+            if self.action != "select":
+                con.execute("BEGIN IMMEDIATE")
             if self.action == "select":
                 sql=f'SELECT {self.columns} FROM "{self.table}"{where}'
                 if self.sorts: sql += " ORDER BY " + ",".join(self.sorts)
@@ -220,6 +222,7 @@ class Query:
                 deleted = [_decode(x) or {} for x in prior]
                 for olddata in deleted:
                     _enqueue(con,self.table,"delete",olddata.get(key_col),{})
+                con.execute("COMMIT")
                 return Result(deleted)
             values = self.payload if isinstance(self.payload,list) else [self.payload]
             output=[]
@@ -264,6 +267,7 @@ class Query:
                 saved=_decode(rowdb) if rowdb else row
                 output.append(saved)
                 _enqueue(con,self.table,"upsert",saved.get(key_col),saved)
+            con.execute("COMMIT")
             return Result(output)
 
 def _enqueue(con, table, operation, row_id, payload):
