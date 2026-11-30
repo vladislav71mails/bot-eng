@@ -61,8 +61,9 @@ def main():
         print(f"{table}: {len(rows)} rows imported")
     # This is a one-time bootstrap: imported rows already exist in Supabase,
     # so they must not be queued for a redundant upload.
-    with _connect() as con:
-        con.execute("DELETE FROM sync_outbox")
+    if not any(counts.values()):
+        with _connect() as con:
+            con.execute("DELETE FROM sync_outbox")
     print("Import complete. Cloud data was read only; no Supabase rows were changed.")
     print("Local counts:",count_local())
 
