@@ -32,7 +32,7 @@ TABLES = {
         study_reminder_enabled INTEGER NOT NULL DEFAULT 0,
         study_reminder_time TEXT DEFAULT '19:00',
         study_reminder_timezone TEXT DEFAULT 'Europe/Berlin',
-        last_reminder_date TEXT, created_at TEXT, updated_at TEXT
+        last_reminder_date TEXT, created_at TEXT
     """,
     "learning_categories": """
         id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE,
@@ -119,6 +119,7 @@ def init_db():
         )""")
         con.execute("CREATE INDEX IF NOT EXISTS sync_outbox_due_idx ON sync_outbox(next_attempt_at, id)")
         con.execute("CREATE INDEX IF NOT EXISTS learning_items_status_idx ON learning_items(status, level, item_type)")
+        con.execute("CREATE UNIQUE INDEX IF NOT EXISTS learning_items_type_title_ci_idx ON learning_items(item_type, lower(trim(title)))")
         con.execute("CREATE INDEX IF NOT EXISTS answer_events_user_date_idx ON answer_events(user_id, created_at)")
         con.execute("CREATE INDEX IF NOT EXISTS sessions_user_status_idx ON learning_sessions(user_id, status, started_at)")
 
