@@ -259,7 +259,7 @@ class Query:
                         output.append(saved)
                         _enqueue(con,self.table,"upsert",key_value,saved)
                     continue
-                key_col = "id" if "id" in TABLES[self.table] else "user_id"
+                key_col = _pk(self.table)
                 rowdb=con.execute(f'SELECT * FROM "{self.table}" WHERE "{key_col}"=?',(row.get(key_col),)).fetchone() if row.get(key_col) is not None else None
                 saved=_decode(rowdb) if rowdb else row
                 output.append(saved)
