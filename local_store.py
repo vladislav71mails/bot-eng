@@ -98,6 +98,9 @@ TABLES = {
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
+def _pk(table: str) -> str:
+    return "user_id" if table == "user_settings" else "id"
+
 def _connect():
     con = sqlite3.connect(DB_PATH, timeout=30, isolation_level=None)
     con.row_factory = sqlite3.Row
@@ -219,7 +222,7 @@ class Query:
                 if "created_at" in TABLES[self.table] and "created_at" not in row: row["created_at"]=_now()
                 if "updated_at" in TABLES[self.table] and "updated_at" not in row: row["updated_at"]=_now()
                 if self.action == "delete":
-                    key_col = "id" if "id" in TABLES[self.table] else "user_id"
+                    key_col = _pk(self.table)
                     prior = con.execute(f'SELECT * FROM "{self.table}"{where}',params).fetchall()
                     con.execute(f'DELETE FROM "{self.table}"{where}',params)
                     for oldrow in prior:
@@ -243,7 +246,7 @@ class Query:
                     found=con.execute(f'SELECT * FROM "{self.table}" WHERE '+ " AND ".join(f'"{k}"=?' for k in keys),keyvals).fetchone()
                     row=_decode(found) or row
                 else:
-                    key_col = "id" if "id" in TABLES[self.table] else "user_id"
+                    key_col = _pk(self.table)
                     prior = con.execute(f'SELECT * FROM "{self.table}"{where}',params).fetchall()
                     sets=",".join(f'"{c}"=?' for c in cols)
                     cur=con.execute(f'UPDATE "{self.table}" SET {sets}{where}',vals+params)
