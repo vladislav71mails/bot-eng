@@ -32,7 +32,8 @@ def fetch_all(remote, table, page_size=500):
     rows=[]
     start=0
     while True:
-        batch=(remote.table(table).select("*").order("id").range(start,start+page_size-1).execute().data or [])
+        order_column = "user_id" if table == "user_settings" else "id"
+        batch=(remote.table(table).select("*").order(order_column).range(start,start+page_size-1).execute().data or [])
         rows.extend(batch)
         if len(batch)<page_size: break
         start += page_size
