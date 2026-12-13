@@ -30,7 +30,7 @@ class LocalTTS:
             return str(file_path)
 
         # Замедляем темп чуть-чуть через SSML, чтобы слово чётко расслышалось
-        ssml_text = f'<speak><prosody rate="92%">{text}</prosody></speak>'
+        ssml_text = f'<speak><prosody rate="60%">{text}</prosody></speak>'
         audio = self.model.apply_tts(
             ssml_text=ssml_text,
             speaker=self.speaker,

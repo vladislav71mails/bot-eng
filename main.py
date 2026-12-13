@@ -276,11 +276,13 @@ def _new_catalogue_render(session):
         expected = str(item.get("translation") or "").strip()
     else:
         expected = str(question.get("correct_answer") or content.get("correct_answer") or item.get("translation") or "").strip()
-    choices = [] if is_exam else (question.get("options") if isinstance(question.get("options"), list) else content.get("options"))
-    if not is_exam and (not isinstance(choices, list) or not choices):
+    # Всегда генерируем варианты (и в экзамене тоже), чтобы не писать текст вручную
+    raw_choices = question.get("options") if isinstance(question.get("options"), list) else content.get("options")
+    choices = list(raw_choices) if isinstance(raw_choices, list) else []
+    if not choices or is_exam:
         choices = make_choices(item, session.get("catalogue") or [item])
-    choices = list(dict.fromkeys(str(value).strip() for value in (choices or []) if str(value).strip()))
-    if not is_exam and expected and expected not in choices:
+    choices = list(dict.fromkeys(str(value).strip() for value in choices if str(value).strip()))
+    if expected and expected not in choices:
         choices.append(expected)
     if len(choices) < 2:
         choices = []
@@ -437,7 +439,11 @@ async def tg_new_learning_menu(cb: CallbackQuery):
     elif action=="reminders":
         enabled=bool(user.get("study_reminder_enabled"))
         kb=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🔔 Включить · 19:00",callback_data="learn:reminder:on")],
+            [InlineKeyboardButton(text="🔔 Включить · 19:00 (Москва)",callback_data="learn:reminder:on")],
+            [InlineKeyboardButton(text="🕗 08:00",callback_data="learn:reminder:time:08:00"),
+             InlineKeyboardButton(text="🕛 12:00",callback_data="learn:reminder:time:12:00")],
+            [InlineKeyboardButton(text="🕖 19:00",callback_data="learn:reminder:time:19:00"),
+             InlineKeyboardButton(text="🕙 22:00",callback_data="learn:reminder:time:22:00")],
             [InlineKeyboardButton(text="🔕 Выключить",callback_data="learn:reminder:off")],
             [InlineKeyboardButton(text="↩️ Меню",callback_data="learn:menu")],
         ])
@@ -449,7 +455,7 @@ async def tg_new_learning_menu(cb: CallbackQuery):
         db.set_study_reminder(user["id"],False)
         await cb.message.answer("🔕 Ежедневные напоминания выключены."); return
     elif action=="settings":
-        await cb.message.answer("⚙️ Уровни по навыкам пересчитываются автоматически по ответам. Часовой пояс уведомлений можно изменить командой /reminder 19:00 Europe/Berlin."); return
+     await cb.message.answer("⚙️ Уровни по навыкам пересчитываются автоматически по ответам.\nЧасовой пояс уведомлений по умолчанию — Москва (Europe/Moscow).\nИзменить: /reminder 19:00 Europe/Moscow"); return
     else:
         course_id = int(action.split(":",1)[1]) if action.startswith("course:") else None
         mode="exam" if action.startswith("exam:") else ("mixed" if course_id is not None else action)
@@ -468,10 +474,21 @@ async def tg_new_catalogue_action(cb: CallbackQuery):
     parts=cb.data.split(":"); action=parts[1]
     if action=="pause":
         _new_catalogue_snapshot(session,"paused"); SESSIONS.pop(key,None)
-        await cb.answer("Сохранено"); await cb.message.answer("⏸ На паузе. Продолжи через меню."); return
-    if action in ("finish","menu"):
-        _new_catalogue_snapshot(session,"completed" if action=="finish" else "abandoned"); SESSIONS.pop(key,None)
-        await cb.answer("Завершено"); text,kb=tg_main_menu(db.get_or_create_user("tg",cb.from_user.id)); await cb.message.answer(text,reply_markup=kb,parse_mode="HTML"); return
+        await cb.answer("На паузе")
+        await cb.message.answer("⏸ Занятие поставлено на паузу.\nПрогресс сохранён. Продолжить можно кнопкой «▶️ Продолжить занятие» в главном меню.")
+        return
+    if action=="finish":
+        _new_catalogue_snapshot(session,"completed"); SESSIONS.pop(key,None)
+        await cb.answer("Завершено")
+        text, kb = tg_main_menu(db.get_or_create_user("tg", cb.from_user.id))
+        await cb.message.answer("🏁 Занятие завершено (прогресс зафиксирован).\n\n" + text, reply_markup=kb, parse_mode="HTML")
+        return
+    if action=="menu":
+        _new_catalogue_snapshot(session,"abandoned"); SESSIONS.pop(key,None)
+        await cb.answer("В меню")
+        text, kb = tg_main_menu(db.get_or_create_user("tg", cb.from_user.id))
+        await cb.message.answer("↩️ Возврат в меню (текущее занятие прервано).\n\n" + text, reply_markup=kb, parse_mode="HTML")
+        return
     if action in ("repeatbatch", "addbatch", "batchexam"):
         if action == "repeatbatch":
             items=db.get_published_learning_items_by_ids(session.get("batch_ids") or [])
@@ -559,6 +576,8 @@ async def tg_new_catalogue_action(cb: CallbackQuery):
         session["batch_complete"] = True
     _new_catalogue_snapshot(session); await cb.answer("Верно" if correct else "Ответ записан",show_alert=not correct)
     await _new_tg_show(cb.message.chat.id,cb.from_user.id,key)
+
+
 
 # ==========================================
 # 1. TELEGRAM HANDLERS (AIOGRAM 3)
@@ -944,6 +963,7 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
             rows=[[{"text":"🔔 Включить · 19:00","callbackData":"learn:reminder:on"}],[{"text":"🔕 Выключить","callbackData":"learn:reminder:off"}]]
             bot.answer_callback_query(query_id=query_id,text="Уведомления")
             bot.send_text(chat_id=chat_id,text=f"Уведомления сейчас {'включены' if enabled else 'выключены'}. Часовой пояс: {db.get_user_study_timezone(user['id'])}.",inline_keyboard_markup=json.dumps(rows,ensure_ascii=False)); return
+        
         elif action=="reminder:on":
             db.set_study_reminder(user["id"],True,"19:00",db.get_user_study_timezone(user["id"]))
             bot.answer_callback_query(query_id=query_id,text="Включено"); bot.send_text(chat_id=chat_id,text="🔔 Напоминания включены на 19:00."); return
