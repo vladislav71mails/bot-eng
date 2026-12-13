@@ -3,14 +3,16 @@ import os
 import re
 import secrets
 import unicodedata
+import uuid
 from functools import wraps
+from pathlib import Path
 from flask import Response
 import json
 import time
 from datetime import datetime, timezone, timedelta
 
 from dotenv import load_dotenv
-from flask import Flask, jsonify, request, session, render_template
+from flask import Flask, jsonify, request, send_file, session, render_template
 from local_store import supabase as db, start_sync_worker
 
 load_dotenv()
@@ -20,7 +22,7 @@ app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
-    MAX_CONTENT_LENGTH=2 * 1024 * 1024,
+    MAX_CONTENT_LENGTH=42 * 1024 * 1024,
 )
 LOGIN_ATTEMPTS = {}
 LOGIN_WINDOW_SECONDS = 15 * 60
@@ -93,6 +95,14 @@ def login():
     return jsonify(ok=True, csrf=session["csrf"])
 
 
+@app.post("/logout")
+def logout():
+    if session.get("auth") and not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    session.clear()
+    return jsonify(ok=True)
+
+
 @app.get("/api/session")
 def status():
     return jsonify(logged_in=bool(session.get("auth")), csrf=session.get("csrf"))
@@ -119,6 +129,12 @@ def update_ai_settings():
     return jsonify(saved)
 
 
+CLIPS_DIR = Path(__file__).resolve().parent / "media" / "clips"
+CLIP_EXTENSIONS = {".mp3", ".m4a", ".ogg", ".opus", ".wav", ".webm", ".mp4", ".aac"}
+CLIP_MAX_BYTES = 40 * 1024 * 1024
+JSON_IMPORT_MAX_BYTES = 2 * 1024 * 1024
+_CLIP_URL = re.compile(r"^/media/clips/([0-9a-f]{32}\.(?:mp3|m4a|ogg|opus|wav|webm|mp4|aac))$")
+
 LEARNING_TYPES = {"word", "phrase", "dialogue", "listening", "grammar"}
 LEARNING_LEVELS = {"A1", "A2", "B1", "B2", "C1", "C2"}
 LEARNING_STATUSES = {"draft", "published", "archived"}
@@ -127,6 +143,21 @@ LEARNING_LIMITS = {
     "example": 4000, "example_translation": 4000,
     "category": 80, "topic": 120, "audio_url": 1000,
 }
+
+
+def local_clip_name(url):
+    """Accept only a clip stored by this panel. Reject external paths and traversal."""
+    match = _CLIP_URL.fullmatch(str(url or "").strip())
+    return match.group(1) if match else None
+
+
+def json_import_too_large():
+    size = request.content_length
+    if size is None:
+        size = len(request.get_data(cache=True) or b"")
+    if size > JSON_IMPORT_MAX_BYTES:
+        return jsonify(error="Пакет больше 2 МБ"), 413
+    return None
 
 
 def normalize_course_level(value, default="A2"):
@@ -196,11 +227,11 @@ def validate_learning_item(raw):
         row["content"]["pronunciation_ru"] = str(row["content"].get("pronunciation_ru") or "").strip()
         row["content"]["example_pronunciation_ru"] = str(row["content"].get("example_pronunciation_ru") or "").strip()
         row["content"]["pronunciation_note"] = note
-    if row["audio_url"]:
+    if row["audio_url"] and not local_clip_name(row["audio_url"]):
         from urllib.parse import urlparse
         parsed = urlparse(row["audio_url"])
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            return None, "Ссылка на аудио должна начинаться с http:// или https://"
+            return None, "Загрузите свою вырезку или укажите ссылку http:// или https://"
     return row, None
 
 
@@ -329,6 +360,59 @@ def learning_items():
     total = len(total_query.execute().data or [])
     return jsonify(data=result.data or [], total=total, page=page, per_page=per_page,
                    pages=max(1, (total + per_page - 1) // per_page))
+
+
+@app.get("/api/learning-items/<int:item_id>")
+@auth
+def get_learning_item(item_id):
+    error = ready()
+    if error:
+        return error
+    rows = db.table("learning_items").select("*").eq("id", item_id).limit(1).execute().data or []
+    if not rows:
+        return jsonify(error="Материал не найден"), 404
+    return jsonify(rows[0])
+
+
+@app.post("/api/media/clips")
+@auth
+def upload_clip():
+    """Store a short clip the admin already has. This does not download or cut video."""
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    incoming = request.files.get("file")
+    if incoming is None or not incoming.filename:
+        return jsonify(error="Выбери файл вырезки"), 400
+    ext = Path(incoming.filename).suffix.lower()
+    if ext not in CLIP_EXTENSIONS:
+        return jsonify(error="Формат: mp3, m4a, ogg, opus, wav, aac, webm или mp4"), 400
+    CLIPS_DIR.mkdir(parents=True, exist_ok=True)
+    name = f"{uuid.uuid4().hex}{ext}"
+    dest = CLIPS_DIR / name
+    try:
+        incoming.save(dest)
+        size = dest.stat().st_size
+        if size <= 0 or size > CLIP_MAX_BYTES:
+            dest.unlink(missing_ok=True)
+            return jsonify(error="Файл пустой или больше 40 МБ"), 400
+    except Exception:
+        dest.unlink(missing_ok=True)
+        app.logger.exception("Could not store listening clip")
+        return jsonify(error="Не удалось сохранить вырезку"), 500
+    return jsonify(audio_url=f"/media/clips/{name}", name=name, bytes=size)
+
+
+@app.get("/media/clips/<name>")
+@auth
+def serve_clip(name):
+    safe = local_clip_name(f"/media/clips/{Path(str(name)).name}")
+    if not safe:
+        return jsonify(error="Файл не найден"), 404
+    root = CLIPS_DIR.resolve()
+    path = (root / safe).resolve()
+    if path.parent != root or not path.is_file():
+        return jsonify(error="Файл не найден"), 404
+    return send_file(path, conditional=True, max_age=0)
 
 
 @app.post("/api/learning-items")
@@ -716,7 +800,7 @@ def reset_catalogue():
                        note="История ответов, прогресс, занятия и экзамены каталога удалены; аккаунты и настройки пользователей сохранены")
     except Exception as exc:
         app.logger.exception("Could not reset learning catalogue")
-        return jsonify(error=f"Очистка не завершена: {type(exc).__name__}: {exc}. Проверь миграцию migration-learning-delete-cleanup.sql."), 503
+        return jsonify(error=f"Очистка не завершена: {type(exc).__name__}: {exc}."), 503
 
 
 @app.get("/api/dashboard/summary")
@@ -755,6 +839,9 @@ def dashboard_summary():
             kind = item.get("item_type", "unknown")
             counts["by_type"][kind] = counts["by_type"].get(kind, 0) + 1
         counts["published_courses"] = sum(1 for c in courses if c.get("status") == "published")
+        counts["recent"] = db.table("learning_items").select(
+            "id,title,item_type,level,status,updated_at"
+        ).order("updated_at", desc=True).limit(8).execute().data or []
         return jsonify(counts)
     except Exception:
         app.logger.exception("Could not load dashboard summary")
@@ -819,6 +906,9 @@ def export_learning_items():
 def preview_learning_import():
     if not csrf():
         return jsonify(error="CSRF check failed"), 403
+    too_large = json_import_too_large()
+    if too_large:
+        return too_large
     error = ready()
     if error:
         return error
@@ -865,6 +955,9 @@ def preview_learning_import():
 def import_learning_items():
     if not csrf():
         return jsonify(error="CSRF check failed"), 403
+    too_large = json_import_too_large()
+    if too_large:
+        return too_large
     error = ready()
     if error:
         return error
@@ -1085,5 +1178,8 @@ def update_learning_course(course_id):
 if __name__ == "__main__":
     if not password:
         print("Set WEB_ADMIN_PASSWORD in .env first")
-    app.run(host=os.getenv("WEB_HOST", "127.0.0.1"),
-            port=int(os.getenv("WEB_PORT", "5050")), debug=False)
+    host = os.getenv("WEB_HOST", "127.0.0.1")
+    port = int(os.getenv("WEB_PORT", "5050"))
+    from waitress import serve
+    print(f"Админка: http://{host}:{port}")
+    serve(app, host=host, port=port)

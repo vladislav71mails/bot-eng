@@ -52,6 +52,47 @@ class LessonEngineTests(unittest.TestCase):
         self.assertIn("понять", choices)
         self.assertEqual(len(choices), len({value.casefold() for value in choices}))
 
+    def test_due_queue_keeps_only_arrived_reviews(self):
+        items = [
+            {"id": 10, "item_type": "word", "title": "future", "translation": "будущее", "level": "A1", "status": "published"},
+            {"id": 11, "item_type": "word", "title": "due", "translation": "срок", "level": "C2", "status": "published"},
+            {"id": 12, "item_type": "phrase", "title": "soon", "translation": "скоро", "level": "A1", "status": "published"},
+            {"id": 13, "item_type": "word", "title": "draft", "translation": "черновик", "level": "A1", "status": "draft"},
+        ]
+        progress = [
+            {"item_id": 10, "next_review": "2999-01-01T00:00:00+00:00"},
+            {"item_id": 11, "next_review": "2000-01-01T00:00:00+00:00"},
+            {"item_id": 12, "in_mistakes_pool": True, "next_review": "2999-01-01T00:00:00+00:00"},
+            {"item_id": 13, "next_review": "2000-01-01T00:00:00+00:00"},
+        ]
+        levels = [{"skill": "vocabulary", "cefr_level": "A1"}]
+        chosen = select_items(
+            items, skill_levels=levels, progress=progress, limit=10,
+            session_type="due", rng=random.Random(1),
+        )
+        self.assertEqual([row["id"] for row in chosen], [11])
+
+    def test_mistakes_queue_keeps_only_mistake_pool(self):
+        items = [
+            {"id": 10, "item_type": "word", "title": "clean", "translation": "чисто", "level": "A1", "status": "published"},
+            {"id": 11, "item_type": "grammar", "title": "error", "body": "Choose", "level": "B2", "status": "published"},
+            {"id": 12, "item_type": "word", "title": "due only", "translation": "срок", "level": "A1", "status": "published"},
+        ]
+        progress = [
+            {"item_id": 10, "in_mistakes_pool": False, "next_review": "2000-01-01T00:00:00+00:00"},
+            {"item_id": 11, "in_mistakes_pool": 1, "next_review": "2999-01-01T00:00:00+00:00"},
+            {"item_id": 12, "in_mistakes_pool": "yes"},
+        ]
+        chosen = select_items(items, progress=progress, limit=10, session_type="mistakes", rng=random.Random(1))
+        self.assertEqual({row["id"] for row in chosen}, {11, 12})
+
+    def test_review_queues_are_empty_without_matching_progress(self):
+        items = [
+            {"id": 10, "item_type": "word", "title": "new", "translation": "новый", "level": "A1", "status": "published"},
+        ]
+        self.assertEqual(select_items(items, progress=[], session_type="due"), [])
+        self.assertEqual(select_items(items, progress=[], session_type="mistakes"), [])
+
     def test_due_and_mistake_items_are_prioritized(self):
         items = [
             {"id": 10, "item_type": "word", "title": "future", "translation": "будущее", "level": "A1", "status": "published"},

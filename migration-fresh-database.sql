@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS public.users (
     link_code_expires_at TIMESTAMPTZ,
     study_reminder_enabled BOOLEAN NOT NULL DEFAULT FALSE,
     study_reminder_time TEXT NOT NULL DEFAULT '19:00',
-    study_reminder_timezone TEXT NOT NULL DEFAULT 'Europe/Berlin',
+    study_reminder_timezone TEXT NOT NULL DEFAULT 'Europe/Moscow',
     last_reminder_date DATE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -186,7 +186,7 @@ CREATE INDEX IF NOT EXISTS exam_attempts_user_completed_idx ON public.exam_attem
 
 CREATE TABLE IF NOT EXISTS public.user_settings (
     user_id UUID PRIMARY KEY REFERENCES public.users(id) ON DELETE CASCADE,
-    timezone TEXT NOT NULL DEFAULT 'Europe/Berlin',
+    timezone TEXT NOT NULL DEFAULT 'Europe/Moscow',
     notifications_enabled BOOLEAN NOT NULL DEFAULT FALSE,
     notification_time TIME NOT NULL DEFAULT '19:00',
     preferences JSONB NOT NULL DEFAULT '{}'::jsonb,

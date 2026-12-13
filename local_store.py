@@ -89,7 +89,7 @@ TABLES = {
         started_at TEXT, completed_at TEXT
     """,
     "user_settings": """
-        user_id TEXT PRIMARY KEY, timezone TEXT NOT NULL DEFAULT 'Europe/Berlin',
+        user_id TEXT PRIMARY KEY, timezone TEXT NOT NULL DEFAULT 'Europe/Moscow',
         notifications_enabled INTEGER NOT NULL DEFAULT 0, notification_time TEXT DEFAULT '19:00',
         preferences TEXT NOT NULL DEFAULT '{}', updated_at TEXT
     """,
@@ -109,8 +109,24 @@ def _connect():
     con.execute("PRAGMA busy_timeout=30000")
     return con
 
+class _session:
+    """Open a connection and always close it. sqlite's own context manager does not."""
+    def __enter__(self):
+        self.con = _connect()
+        return self.con
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            if exc_type is None:
+                if self.con.in_transaction:
+                    self.con.commit()
+            else:
+                self.con.rollback()
+        finally:
+            self.con.close()
+        return False
+
 def init_db():
-    with _connect() as con:
+    with _session() as con:
         for table, schema in TABLES.items():
             con.execute(f'CREATE TABLE IF NOT EXISTS "{table}" ({schema})')
         con.execute("""CREATE TABLE IF NOT EXISTS sync_outbox (
@@ -125,6 +141,22 @@ def init_db():
         con.execute("CREATE UNIQUE INDEX IF NOT EXISTS learning_items_type_title_ci_idx ON learning_items(item_type, lower(trim(title)))")
         con.execute("CREATE INDEX IF NOT EXISTS answer_events_user_date_idx ON answer_events(user_id, created_at)")
         con.execute("CREATE INDEX IF NOT EXISTS sessions_user_status_idx ON learning_sessions(user_id, status, started_at)")
+        # Older databases defaulted reminders to Europe/Berlin. Rewrite that untouched default once.
+        con.execute("CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        done = con.execute(
+            "SELECT 1 FROM schema_meta WHERE key='reminder_default_moscow'"
+        ).fetchone()
+        if not done:
+            con.execute("""
+                UPDATE users
+                SET study_reminder_timezone='Europe/Moscow'
+                WHERE IFNULL(study_reminder_enabled, 0)=0
+                  AND study_reminder_timezone='Europe/Berlin'
+                  AND last_reminder_date IS NULL
+            """)
+            con.execute(
+                "INSERT INTO schema_meta(key, value) VALUES('reminder_default_moscow', '1')"
+            )
 
 def _decode(row):
     if row is None:
@@ -209,7 +241,7 @@ class Query:
 
     def execute(self):
         init_db()
-        with _connect() as con:
+        with _session() as con:
             where = " WHERE " + " AND ".join(x[0] for x in self.filters) if self.filters else ""
             params=[p for f in self.filters for p in f[2]]
             if self.action != "select":
@@ -234,9 +266,14 @@ class Query:
             for raw in values:
                 if not isinstance(raw,dict): raise ValueError("Mutation payload must be an object")
                 row=dict(raw)
-                if self.table=="users" and not row.get("id"): row["id"]=str(uuid.uuid4())
-                if "created_at" in TABLES[self.table] and "created_at" not in row: row["created_at"]=_now()
-                if "updated_at" in TABLES[self.table] and "updated_at" not in row: row["updated_at"]=_now()
+                # Only new user rows get an id. Putting it on UPDATE rewrote the primary key
+                # and detached progress, settings, and reminders from the learner.
+                if self.action == "insert" and self.table=="users" and not row.get("id"):
+                    row["id"]=str(uuid.uuid4())
+                if self.action == "insert" and "created_at" in TABLES[self.table] and "created_at" not in row:
+                    row["created_at"]=_now()
+                if "updated_at" in TABLES[self.table] and "updated_at" not in row:
+                    row["updated_at"]=_now()
                 cols=list(row)
                 vals=[_encode_value(k,row[k]) for k in cols]
                 if self.action == "insert":
@@ -290,7 +327,7 @@ init_db()
 supabase = LocalClient()
 
 def sync_status():
-    with _connect() as con:
+    with _session() as con:
         row=con.execute("SELECT COUNT(*) AS pending, MIN(created_at) AS oldest FROM sync_outbox").fetchone()
         return dict(row)
 
@@ -301,7 +338,7 @@ def sync_once(batch_size=50):
     if not url or not key: return {"sent":0,"pending":sync_status()["pending"],"configured":False}
     from supabase import create_client
     remote=create_client(url,key)
-    with _connect() as con:
+    with _session() as con:
         jobs=con.execute("SELECT * FROM sync_outbox WHERE next_attempt_at<=? ORDER BY id LIMIT ?",(_now(),batch_size)).fetchall()
     sent=0
     for job in jobs:
@@ -312,12 +349,12 @@ def sync_once(batch_size=50):
                 q.delete().eq("user_id" if job["table_name"]=="user_settings" else "id", int(job["row_id"]) if job["table_name"] not in ("users","user_settings") else job["row_id"]).execute()
             else:
                 q.upsert(payload,on_conflict="id" if job["table_name"]!="user_settings" else "user_id").execute()
-            with _connect() as con: con.execute("DELETE FROM sync_outbox WHERE id=?",(job["id"],))
+            with _session() as con: con.execute("DELETE FROM sync_outbox WHERE id=?",(job["id"],))
             sent+=1
         except Exception as exc:
             attempts=int(job["attempts"])+1
             delay=min(3600, 5*(2**min(attempts,10)))
-            with _connect() as con:
+            with _session() as con:
                 con.execute("UPDATE sync_outbox SET attempts=?,last_error=?,next_attempt_at=? WHERE id=?",
                     (attempts,str(exc)[:1000],datetime.fromtimestamp(time.time()+delay,timezone.utc).isoformat(),job["id"]))
     return {"sent":sent,"pending":sync_status()["pending"],"configured":True}

@@ -5,9 +5,9 @@ import asyncio
 import threading
 import time
 import re
+from pathlib import Path
 from html import escape as html_escape, unescape as html_unescape
 from datetime import datetime
-from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
 
 # Telegram (aiogram 3)
@@ -17,6 +17,9 @@ from aiogram.types import (
     CallbackQuery,
     InlineKeyboardMarkup,
     InlineKeyboardButton,
+    ReplyKeyboardMarkup,
+    KeyboardButton,
+    BotCommand,
     FSInputFile,
 )
 from aiogram.filters import Command
@@ -37,8 +40,137 @@ AI_TUTOR_SESSIONS: dict[str, list[dict]] = {}
 
 # Unified catalogue is the primary learner experience.
 from lesson_engine import select_items, make_choices, skill_for_item, answer_is_correct as lesson_engine_answer_is_correct
-from learning_runtime import restore_session
+from learning_runtime import restore_session, filter_exam_items
 from local_store import start_sync_worker
+
+REVIEW_QUEUE_MODES = {"due", "mistakes"}
+
+
+def _queue_empty_message(mode: str) -> str:
+    if mode == "due":
+        return (
+            "⏰ Сейчас нечего повторять: нет карточек, у которых подошёл срок. "
+            "Они появятся здесь после занятий."
+        )
+    if mode == "mistakes":
+        return (
+            "❌ В работе над ошибками пока пусто. "
+            "Сюда попадают карточки после неверных ответов."
+        )
+    return "Нет опубликованных материалов в этом разделе."
+
+
+SKILL_NAMES = {
+    "vocabulary": "Слова",
+    "phrases": "Фразы",
+    "grammar": "Грамматика",
+    "listening": "Аудирование",
+    "speaking": "Разговорная практика",
+}
+
+
+def _skill_label(skill: str) -> str:
+    if skill == "other":
+        return "Другое"
+    return SKILL_NAMES.get(str(skill or ""), str(skill or ""))
+
+
+def _skill_breakdown(skills: dict) -> str:
+    """One line per skill that has answers: «Имя: верно/всего · точность%»."""
+    skills = skills if isinstance(skills, dict) else {}
+    keys = []
+    for key in (*SKILL_NAMES, "other"):
+        entry = skills.get(key) or {}
+        if int(entry.get("attempts") or 0) > 0:
+            keys.append(key)
+    for key, entry in skills.items():
+        if key in keys:
+            continue
+        if int((entry or {}).get("attempts") or 0) > 0:
+            keys.append(key)
+    if not keys:
+        return "Пока нет ответов по навыкам."
+    lines = []
+    for key in keys:
+        entry = skills.get(key) or {}
+        attempts = int(entry.get("attempts") or 0)
+        correct = int(entry.get("correct") or 0)
+        accuracy = round(correct * 100 / attempts, 1) if attempts else 0.0
+        accuracy_text = str(int(accuracy)) if accuracy == int(accuracy) else str(accuracy)
+        lines.append(f"{_skill_label(key)}: {correct}/{attempts} · {accuracy_text}%")
+    return "\n".join(lines)
+
+
+def _format_learning_stats(stats: dict, levels: list, *, html: bool) -> str:
+    """Shared statistics screen. Telegram keeps HTML and exam marks; VK stays plain."""
+    due = int(stats.get("due_count") or 0)
+    skills_body = _skill_breakdown(stats.get("skills"))
+    if html:
+        summary = (
+            f"Ответов: {stats['attempts']} · правильных: {stats['accuracy']}%\n"
+            f"К повторению сегодня: {due}\n"
+            f"Освоено материалов: {stats['mastered_items']} · в работе над ошибками: {stats['mistakes_items']}"
+        )
+        level_rows = [
+            f"{html_escape(_skill_label(x.get('skill')))}: <b>{html_escape(str(x.get('cefr_level') or ''))}</b>"
+            f" · уверенность {round(float(x.get('confidence') or 0))}%"
+            for x in levels or []
+        ]
+        levels_body = "\n".join(level_rows) if level_rows else "Пока нет данных по уровням."
+        exam_rows = [
+            f"{'✅' if e.get('passed') else '❌'} {html_escape(str(e.get('period') or ''))}: "
+            f"{e.get('correct_answers', 0)}/{e.get('total_questions', 0)}"
+            for e in stats.get("exams") or []
+        ]
+        exams_body = "\n".join(exam_rows) if exam_rows else "Экзаменов пока нет."
+        return (
+            "📊 <b>Статистика обучения</b>\n\n"
+            f"{summary}\n\n"
+            "<b>Уровни навыков</b>\n"
+            f"{levels_body}\n\n"
+            "<b>По навыкам</b>\n"
+            f"{html_escape(skills_body)}\n\n"
+            "<b>Последние экзамены</b>\n"
+            f"{exams_body}"
+        )
+    summary = (
+        f"Ответов: {stats['attempts']} · правильных: {stats['accuracy']}%\n"
+        f"К повторению сегодня: {due}\n"
+        f"Освоено: {stats['mastered_items']} · ошибки: {stats['mistakes_items']}"
+    )
+    level_rows = [
+        f"{_skill_label(x.get('skill'))}: {x.get('cefr_level')} ({round(float(x.get('confidence') or 0))}%)"
+        for x in levels or []
+    ]
+    levels_body = "\n".join(level_rows) if level_rows else "Пока нет данных."
+    exam_rows = [
+        f"{'PASS' if e.get('passed') else 'FAIL'} {e.get('period')}: "
+        f"{e.get('correct_answers', 0)}/{e.get('total_questions', 0)}"
+        for e in stats.get("exams") or []
+    ]
+    exams_body = "\n".join(exam_rows) if exam_rows else "Экзаменов пока нет."
+    return (
+        "📊 Статистика обучения\n"
+        f"{summary}\n\n"
+        "Уровни навыков\n"
+        f"{levels_body}\n\n"
+        "По навыкам\n"
+        f"{skills_body}\n\n"
+        "Последние экзамены\n"
+        f"{exams_body}"
+    )
+
+
+def _select_catalogue_queue(items, user_id, mode):
+    """Build a study queue. Due and mistake modes use the matching select_items filter."""
+    if not items:
+        return []
+    levels = db.get_user_skill_levels(user_id)
+    progress = db.get_user_item_progress(user_id, [int(x["id"]) for x in items])
+    session_type = mode if mode in REVIEW_QUEUE_MODES else "mixed"
+    limit = 20 if mode in {"mixed", *REVIEW_QUEUE_MODES} else 12
+    return select_items(items, levels, progress, limit, session_type=session_type)
+
 
 def _new_catalogue_session(user_id, platform, mode, item_type=None, period="all", course_id=None):
     items = db.get_all_published_learning_items()
@@ -46,24 +178,22 @@ def _new_catalogue_session(user_id, platform, mode, item_type=None, period="all"
         items = [x for x in items if x.get("item_type") == item_type]
     if course_id is not None:
         items = [x for x in items if int(x.get("course_id") or 0) == int(course_id)]
-    if mode == "exam" and period != "all":
-        timezone_name = db.get_user_study_timezone(user_id)
-        recent_ids = set(db.get_recently_studied_item_ids(user_id, period, timezone_name))
-        items = [item for item in items if int(item["id"]) in recent_ids]
-    if not items:
-        return None
     if mode == "exam":
-        random.shuffle(items)
-        items = items[:20]
+        studied_ids = None
+        if period != "all":
+            timezone_name = db.get_user_study_timezone(user_id)
+            studied_ids = db.get_recently_studied_item_ids(user_id, period, timezone_name)
+        items = filter_exam_items(items, period, studied=studied_ids)
     else:
-        levels = db.get_user_skill_levels(user_id)
-        progress = db.get_user_item_progress(user_id, [int(x["id"]) for x in items])
-        items = select_items(items, levels, progress, 20 if mode == "mixed" else 12)
+        items = _select_catalogue_queue(items, user_id, mode)
     if not items:
         return None
     session = {"user_id":user_id,"platform":platform,"mode":mode,"queue":items,
                "catalogue":db.get_all_published_learning_items(),"seen_cards":set(),
                "total_answered":0,"cards_viewed":0,"correct_count":0,"exam_mistakes":0,"answer_options":[],
+               "card_stage":0,"question_index":0,"current_expected_answer":"","answer_options_item_id":None,
+               "answer_options_question_index":None,
+               "srs_recorded_item_id":None,"card_result":None,
                "batch_ids":[int(x["id"]) for x in items] if mode != "exam" else [],
                "item_type":item_type,"course_id":course_id,"batch_complete":False,
                "exam_wrong_item_ids":[]}
@@ -71,7 +201,7 @@ def _new_catalogue_session(user_id, platform, mode, item_type=None, period="all"
     session["session_id"] = record["id"]
     session["exam_period"] = period
     if mode == "exam":
-        db.create_exam_attempt(user_id, record["id"], period, len(items))
+        db.create_exam_attempt(user_id, record["id"], period, _answer_step_total(items))
     return session
 
 def _new_batch_items(session, exclude_ids=None):
@@ -87,9 +217,7 @@ def _new_batch_items(session, exclude_ids=None):
     items = [x for x in items if int(x["id"]) not in excluded]
     if not items:
         return []
-    levels = db.get_user_skill_levels(session["user_id"])
-    progress = db.get_user_item_progress(session["user_id"], [int(x["id"]) for x in items])
-    return select_items(items, levels, progress, 20 if session.get("mode") == "mixed" else 12)
+    return _select_catalogue_queue(items, session["user_id"], session.get("mode"))
 
 
 def _new_begin_batch_exam(session):
@@ -106,8 +234,8 @@ def _new_begin_batch_exam(session):
     session["correct_count"] = 0
     session["exam_mistakes"] = 0
     session["exam_wrong_item_ids"] = []
-    session["answer_options"] = []
-    db.create_exam_attempt(session["user_id"], session["session_id"], "all", len(session["queue"]))
+    _clear_card_answer_state(session)
+    db.create_exam_attempt(session["user_id"], session["session_id"], "all", _answer_step_total(session["queue"]))
     _new_catalogue_snapshot(session, "active")
     return True
 
@@ -125,13 +253,12 @@ def _new_prepare_exam_retry(session):
     session["mode"] = "word" if all(x.get("item_type") == "word" for x in session["queue"]) else "mixed"
     session["batch_ids"] = [int(x["id"]) for x in session["queue"]]
     session["batch_complete"] = False
-    session["card_stage"] = 0
     session["total_answered"] = 0
     session["cards_viewed"] = 0
     session["correct_count"] = 0
     session["exam_mistakes"] = 0
-    session["answer_options"] = []
     session["exam_wrong_item_ids"] = []
+    _clear_card_answer_state(session)
     _new_catalogue_snapshot(session, "active")
     return True
 
@@ -147,6 +274,436 @@ def _new_catalogue_resume(user_id, platform):
     db.update_learning_session(int(record["id"]), status="active", paused_at=None)
     return session
 
+
+_POS_RU = {
+    "noun": "существительное", "verb": "глагол", "adverb": "наречие",
+    "adjective": "прилагательное", "adj": "прилагательное", "adv": "наречие",
+    "pronoun": "местоимение", "preposition": "предлог", "conjunction": "союз",
+    "interjection": "междометие", "determiner": "определитель",
+    "article": "артикль", "noun / verb": "существительное / глагол",
+    "verb / noun": "глагол / существительное",
+}
+
+
+def _catalogue_nav_buttons():
+    return [("⏸ Пауза", "catalogue:pause"), ("🏁 Завершить", "catalogue:finish"), ("↩️ Меню", "catalogue:menu")]
+
+
+def _clear_card_answer_state(session):
+    """Drop answer buttons and the one-shot SRS guard when the card changes."""
+    session["answer_options"] = []
+    session["answer_options_item_id"] = None
+    session["answer_options_question_index"] = None
+    session["current_expected_answer"] = ""
+    session["srs_recorded_item_id"] = None
+    session["card_result"] = None
+    session["card_stage"] = 0
+    session["question_index"] = 0
+
+
+def _card_stage(session) -> int:
+    try:
+        return 1 if int(session.get("card_stage") or 0) == 1 else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def _srs_already_recorded(session, item_id) -> bool:
+    recorded = session.get("srs_recorded_item_id")
+    if recorded is None:
+        return False
+    try:
+        return int(recorded) == int(item_id)
+    except (TypeError, ValueError):
+        return False
+
+
+def _record_srs_once(session, item, correct, answer, expected, metadata=None) -> bool:
+    """Append one SRS event per card. A repeated attempt on the same card is ignored."""
+    if _srs_already_recorded(session, item.get("id")):
+        return False
+    skill = skill_for_item(item)
+    db.record_learning_item_answer(
+        session["user_id"],
+        item["id"],
+        skill,
+        bool(correct),
+        str(answer or ""),
+        str(expected or ""),
+        session.get("session_id"),
+        metadata=metadata if isinstance(metadata, dict) else {"source": "answer", "graded": True},
+    )
+    db.refresh_user_skill_level(session["user_id"], skill)
+    session["srs_recorded_item_id"] = int(item["id"])
+    return True
+
+
+def _commit_button_answer(session, item, correct, answer, expected, metadata=None) -> bool:
+    if _srs_already_recorded(session, item.get("id")):
+        return False
+    if session.get("mode") == "exam" and not correct:
+        session.setdefault("exam_wrong_item_ids", []).append(int(item["id"]))
+    _record_srs_once(
+        session, item, correct, answer, expected,
+        metadata=metadata if isinstance(metadata, dict) else {"source": "answer", "graded": True},
+    )
+    session["total_answered"] = int(session.get("total_answered") or 0) + 1
+    session["correct_count"] = int(session.get("correct_count") or 0) + int(bool(correct))
+    session["exam_mistakes"] = int(session.get("exam_mistakes") or 0) + int(not correct)
+    return True
+
+
+def _leave_card(session):
+    session["queue"].pop(0)
+    _clear_card_answer_state(session)
+    if session.get("mode") != "exam" and not session["queue"] and session.get("batch_ids"):
+        session["batch_complete"] = True
+
+
+def _complete_recall_card(session) -> bool:
+    """Advance a study card. Grade it only when the learner has not already answered."""
+    item = session["queue"][0]
+    recorded = False
+    if not _srs_already_recorded(session, item.get("id")):
+        expected = str(session.get("current_expected_answer") or item.get("translation") or "")
+        recorded = _record_srs_once(
+            session, item, True, "revealed", expected,
+            metadata={"source": "donecard", "graded": False},
+        )
+    session["queue"].pop(0)
+    session["cards_viewed"] = int(session.get("cards_viewed") or 0) + 1
+    _clear_card_answer_state(session)
+    if not session["queue"]:
+        session["batch_complete"] = True
+    return recorded
+
+
+def _alert_text(text: str, limit: int = 200) -> str:
+    value = str(text or "").strip()
+    if len(value) <= limit:
+        return value
+    return value[:limit - 1].rstrip() + "…"
+
+
+def _item_questions(item) -> list[dict]:
+    """Questions asked one after another for a dialogue, listening clip, or grammar item."""
+    content = item.get("content") if isinstance(item.get("content"), dict) else {}
+    kind = item.get("item_type")
+    if kind == "dialogue":
+        raw = content.get("comprehension_questions") or content.get("questions") or []
+    elif kind == "listening":
+        raw = content.get("questions") or content.get("comprehension_questions") or []
+    elif kind == "grammar":
+        raw = content.get("practice") or content.get("questions") or []
+    else:
+        return []
+    if not isinstance(raw, list):
+        return []
+    return [question for question in raw if isinstance(question, dict)]
+
+
+def _question_index(session, count: int | None = None) -> int:
+    try:
+        index = int(session.get("question_index") or 0)
+    except (TypeError, ValueError):
+        index = 0
+    if index < 0:
+        index = 0
+    if count is None:
+        return index
+    if count <= 0:
+        return 0
+    if index >= count:
+        return count - 1
+    return index
+
+
+def _current_question(session, item) -> dict:
+    questions = _item_questions(item)
+    if not questions:
+        return {}
+    return questions[_question_index(session, len(questions))]
+
+
+def _answer_step_count(item) -> int:
+    """One graded step per question. Items without a question list still count as one step."""
+    if item.get("item_type") in ("dialogue", "listening", "grammar"):
+        return max(1, len(_item_questions(item)))
+    return 1
+
+
+def _answer_step_total(items) -> int:
+    return sum(_answer_step_count(item) for item in items or [])
+
+
+def _remaining_answer_steps(session) -> int:
+    queue = session.get("queue") or []
+    remaining = 0
+    for offset, queued in enumerate(queue):
+        steps = _answer_step_count(queued)
+        if offset == 0:
+            remaining += steps - _question_index(session, steps)
+        else:
+            remaining += steps
+    return remaining
+
+
+def _advance_question(session, item) -> bool:
+    """Move to the next question on this item. The queue stays until the last one."""
+    questions = _item_questions(item)
+    if len(questions) < 2:
+        return False
+    index = _question_index(session, len(questions))
+    if index + 1 >= len(questions):
+        return False
+    next_index = index + 1
+    _clear_card_answer_state(session)
+    session["question_index"] = next_index
+    return True
+
+
+def _ensure_current_question(session, item, parts):
+    """Reject a button that belongs to another item or an earlier question.
+
+    Answer callbacks are catalogue:answer:<item>:<question>:<option>, with a
+    legacy catalogue:answer:<item>:<option> form accepted only on question 0.
+    """
+    if len(parts) < 3 or int(parts[2]) != int(item["id"]):
+        raise ValueError("stale")
+    current = _question_index(session, max(1, len(_item_questions(item))))
+    action = parts[1] if len(parts) > 1 else ""
+    if action == "answer" and len(parts) >= 5:
+        if int(parts[3]) != current:
+            raise ValueError("stale")
+        return int(parts[4])
+    if action == "answer":
+        if current != 0 or len(parts) < 4:
+            raise ValueError("stale")
+        return int(parts[3])
+    if len(parts) >= 4:
+        if int(parts[3]) != current:
+            raise ValueError("stale")
+    elif current != 0:
+        raise ValueError("stale")
+    return None
+
+
+def _brief_explanation(item, question=None) -> str:
+    content = item.get("content") if isinstance(item.get("content"), dict) else {}
+    if not isinstance(question, dict):
+        question = {}
+    for value in (
+        question.get("explanation"),
+        question.get("comment"),
+        content.get("explanation"),
+        content.get("meaning_note"),
+        content.get("usage_note"),
+    ):
+        text = str(value or "").strip()
+        if text:
+            return text
+    return ""
+
+
+def _wrong_answer_feedback(item, expected, question=None) -> str:
+    lines = ["❌ Неверно."]
+    shown = str(expected or "").strip() or str(item.get("translation") or "").strip()
+    if shown:
+        lines.append(f"Правильный ответ: {shown}")
+    explanation = _brief_explanation(item, question)
+    if explanation:
+        lines.append(explanation)
+    return "\n".join(lines)
+
+
+def _expected_answer(session, item) -> str:
+    """Grade words and phrases against their translation, never a stale generated key."""
+    content = item.get("content") if isinstance(item.get("content"), dict) else {}
+    if item.get("item_type") in ("word", "phrase"):
+        return str(item.get("translation") or session.get("current_expected_answer") or "").strip()
+    question = _current_question(session, item)
+    return str(
+        question.get("correct_answer")
+        or session.get("current_expected_answer")
+        or content.get("correct_answer")
+        or item.get("translation")
+        or ""
+    ).strip()
+
+
+def _apply_learner_answer(session, item, answer, *, source: str = "answer") -> dict:
+    """Check one answer the same way for Telegram and VK, record it once, and build feedback.
+
+    Slash, semicolon and pipe list accepted variants. The letter ё matches е.
+    Callers decide whether the card stays open or advances.
+    """
+    question = _current_question(session, item)
+    expected = _expected_answer(session, item)
+    submitted = str(answer or "").strip()[:4000]
+    correct = lesson_engine_answer_is_correct(submitted, expected)
+    recorded = _commit_button_answer(
+        session, item, correct, submitted, expected,
+        metadata={"source": source, "graded": True, "question_index": _question_index(session)},
+    )
+    feedback = "" if correct else _wrong_answer_feedback(item, expected, question)
+    return {
+        "correct": correct,
+        "expected": expected,
+        "feedback": feedback,
+        "recorded": recorded,
+        "notice": "✅ Ответ принят." if correct else feedback,
+    }
+
+
+def _accept_text_answer(session, answer: str) -> dict:
+    """Grade a typed answer. Telegram and VK both use this.
+
+    A multi-question item stays open until its last question is answered.
+    """
+    item = session["queue"][0]
+    result = _apply_learner_answer(session, item, answer, source="text")
+    session["awaiting_text_item_id"] = None
+    if not _advance_question(session, item):
+        _leave_card(session)
+    return result
+
+
+def _stable_answer_choices(session, item, expected, raw_choices, *, is_exam: bool) -> list[str]:
+    """Reuse saved options so an old message and a restored session stay aligned."""
+    item_id = int(item["id"])
+    expected_text = str(expected or "")
+    current_question = _question_index(session, max(1, len(_item_questions(item))))
+    try:
+        saved_for = int(session.get("answer_options_item_id"))
+    except (TypeError, ValueError):
+        saved_for = None
+    try:
+        saved_question = int(session.get("answer_options_question_index"))
+    except (TypeError, ValueError):
+        saved_question = 0
+    saved = session.get("answer_options")
+    if (
+        saved_for == item_id
+        and saved_question == current_question
+        and str(session.get("current_expected_answer") or "") == expected_text
+        and isinstance(saved, list)
+    ):
+        return [str(value) for value in saved]
+    choices = list(raw_choices) if isinstance(raw_choices, list) else []
+    if not choices or is_exam:
+        choices = make_choices(item, session.get("catalogue") or [item])
+    choices = list(dict.fromkeys(str(value).strip() for value in choices if str(value).strip()))
+    if expected_text and expected_text not in choices:
+        choices.append(expected_text)
+    if len(choices) < 2:
+        choices = []
+    random.shuffle(choices)
+    session["answer_options"] = choices
+    session["answer_options_item_id"] = item_id
+    session["answer_options_question_index"] = current_question
+    session["current_expected_answer"] = expected_text
+    return choices
+
+
+def _study_word_details(item, content) -> dict:
+    pos_raw = str(content.get("part_of_speech") or content.get("pos") or "").strip().lower()
+    pos = " / ".join(_POS_RU.get(part.strip(), part.strip()) for part in pos_raw.split("/")) if pos_raw else ""
+    return {
+        "translation": str(item.get("translation") or "").strip(),
+        "pos": pos,
+        "pronunciation": str(content.get("pronunciation_ru") or "").strip(),
+        "ipa": str(content.get("pronunciation_ipa") or content.get("ipa") or "").strip(),
+        "explanation": str(content.get("explanation") or content.get("meaning_note") or "").strip(),
+        "example": str(item.get("example") or content.get("example") or "").strip(),
+        "example_translation": str(item.get("example_translation") or content.get("example_translation") or "").strip(),
+        "example_pronunciation": str(content.get("example_pronunciation_ru") or "").strip(),
+        "usage": str(content.get("usage_note") or "").strip(),
+    }
+
+
+def _render_study_word_card(session, item, content, title, text):
+    """Two-step recall for words and phrases outside an exam."""
+    details = _study_word_details(item, content)
+    raw_choices = content.get("options") if isinstance(content.get("options"), list) else None
+    choices = _stable_answer_choices(session, item, details["translation"], raw_choices, is_exam=False)
+    stage = _card_stage(session)
+    text += f"\n\n{title}"
+    if details["pronunciation"]:
+        text += f"\n🔤 {details['pronunciation']}"
+    else:
+        text += "\n⚠️ Транскрипция не добавлена."
+    if details["ipa"]:
+        text += f"\nIPA: {details['ipa']}"
+    if details["pos"]:
+        text += f"\nЧасть речи: {details['pos']}"
+    buttons = [
+        ("🔊 Слово", f"catalogue:audio-word:{item['id']}"),
+        ("🔊 Пример", f"catalogue:audio-example:{item['id']}"),
+    ]
+    if stage == 0:
+        text += "\n\nВспомни перевод."
+        if choices:
+            buttons += [(value[:55], f"catalogue:answer:{item['id']}:{index}") for index, value in enumerate(choices[:8])]
+        else:
+            buttons.append(("👁 Проверить", f"catalogue:nextstage:{item['id']}"))
+    else:
+        if session.get("card_result") == "incorrect":
+            text += "\n\n❌ Неверно."
+            if details["translation"]:
+                text += f"\nПравильный ответ: {details['translation']}"
+        elif session.get("card_result") == "correct":
+            text += "\n\n✅ Верно."
+        if details["translation"]:
+            text += f"\n\nПеревод: {details['translation']}"
+        if details["explanation"]:
+            text += f"\n\n💡 {details['explanation']}"
+        if details["example"]:
+            text += f"\n\n💬 {details['example']}"
+            if details["example_pronunciation"]:
+                text += f"\n🔤 {details['example_pronunciation']}"
+            else:
+                text += "\n⚠️ Транскрипция примера не добавлена."
+        if details["example_translation"]:
+            text += f"\n{details['example_translation']}"
+        if details["usage"]:
+            text += f"\n\nℹ️ {details['usage']}"
+        buttons += [
+            ("🔁 Ещё раз", f"catalogue:repeatcard:{item['id']}"),
+            ("➡️ Дальше", f"catalogue:donecard:{item['id']}"),
+        ]
+    buttons += _catalogue_nav_buttons()
+    return text, buttons
+
+
+def _catalogue_answer_action(session, action, parts) -> dict:
+    """Grade an answer button. Unknown actions do not write a correct SRS event."""
+    item = session["queue"][0]
+    if action == "done":
+        _ensure_current_question(session, item, parts)
+        expected = str(session.get("current_expected_answer") or "")
+        _commit_button_answer(
+            session, item, True, "completed", expected,
+            metadata={"source": "done", "graded": False},
+        )
+        if not _advance_question(session, item):
+            _leave_card(session)
+        return {"status": "advance", "correct": True, "feedback": "", "notice": "✅ Ответ принят."}
+    if action != "answer":
+        return {"status": "unknown", "correct": False, "feedback": "", "notice": ""}
+    option_index = _ensure_current_question(session, item, parts)
+    options = session.get("answer_options") or []
+    answer = options[option_index]
+    graded = _apply_learner_answer(session, item, answer, source="answer")
+    recall = session.get("mode") != "exam" and item.get("item_type") in ("word", "phrase")
+    if recall:
+        session["card_stage"] = 1
+        session["card_result"] = "correct" if graded["correct"] else "incorrect"
+        return {"status": "recall", **graded}
+    if not _advance_question(session, item):
+        _leave_card(session)
+    return {"status": "advance", **graded}
+
+
 def _new_catalogue_render(session):
     item = session["queue"][0]
     kind = item.get("item_type")
@@ -155,7 +712,7 @@ def _new_catalogue_render(session):
     body = html_escape(str(item.get("body") or ""), quote=False)
     is_exam = session.get("mode") == "exam"
     answered = max(0, int(session.get('total_answered') or 0)) if is_exam else max(0, int(session.get('cards_viewed') or 0))
-    remaining_including_current = len(session.get('queue') or [])
+    remaining_including_current = _remaining_answer_steps(session) if is_exam else len(session.get('queue') or [])
     session_total = answered + remaining_including_current
     current_position = answered + 1
     remaining_after_current = max(0, remaining_including_current - 1)
@@ -164,56 +721,8 @@ def _new_catalogue_render(session):
         f"━━━━━━━━━━━━\n"
     )
 
-    questions = []
     if not is_exam and kind in ("word", "phrase"):
-        translation = str(item.get("translation") or "").strip()
-        pos_raw = str(content.get("part_of_speech") or content.get("pos") or "").strip().lower()
-        pos_map = {
-            "noun": "существительное", "verb": "глагол", "adverb": "наречие",
-            "adjective": "прилагательное", "adj": "прилагательное", "adv": "наречие",
-            "pronoun": "местоимение", "preposition": "предлог", "conjunction": "союз",
-            "interjection": "междометие", "determiner": "определитель",
-            "article": "артикль", "noun / verb": "существительное / глагол",
-            "verb / noun": "глагол / существительное",
-        }
-        pos = " / ".join(pos_map.get(part.strip(), part.strip()) for part in pos_raw.split("/")) if pos_raw else ""
-        pronunciation = str(content.get("pronunciation_ru") or "").strip()
-        ipa = str(content.get("pronunciation_ipa") or content.get("ipa") or "").strip()
-        explanation = str(content.get("explanation") or content.get("meaning_note") or "").strip()
-        example = str(item.get("example") or content.get("example") or "").strip()
-        example_translation = str(item.get("example_translation") or content.get("example_translation") or "").strip()
-        example_pronunciation = str(content.get("example_pronunciation_ru") or "").strip()
-        usage = str(content.get("usage_note") or "").strip()
-        text += f"\n\n{title}"
-        if pronunciation:
-            text += f"\n🔤 {pronunciation}"
-        else:
-            text += "\n⚠️ Транскрипция не добавлена."
-        if ipa:
-            text += f"\nIPA: {ipa}"
-        if pos:
-            text += f"\nЧасть речи: {pos}"
-        if translation:
-            text += f"\n\nПеревод: {translation}"
-        if explanation:
-            text += f"\n\n💡 {explanation}"
-        if example:
-            text += f"\n\n💬 {example}"
-            if example_pronunciation:
-                text += f"\n🔤 {example_pronunciation}"
-            else:
-                text += "\n⚠️ Транскрипция примера не добавлена."
-        if example_translation:
-            text += f"\n{example_translation}"
-        if usage:
-            text += f"\n\nℹ️ {usage}"
-        session["answer_options"] = []
-        session["current_expected_answer"] = str(item.get("translation") or "")
-        buttons = [("🔊 Слово", f"catalogue:audio-word:{item['id']}"),
-                   ("🔊 Пример", f"catalogue:audio-example:{item['id']}"),
-                   ("➡️ Следующее слово", f"catalogue:donecard:{item['id']}")]
-        buttons += [("⏸ Пауза", "catalogue:pause"), ("🏁 Завершить", "catalogue:finish"), ("↩️ Меню", "catalogue:menu")]
-        return text, buttons
+        return _render_study_word_card(session, item, content, title, text)
 
     if kind == "dialogue":
         text += f"<b>{title}</b>\n"
@@ -223,22 +732,19 @@ def _new_catalogue_render(session):
                 speaker = html_escape(str(line.get("speaker") or ""), quote=False)
                 utterance = html_escape(str(line.get("text") or ""), quote=False)
                 text += f"\n<b>{speaker}:</b> {utterance}"
-        questions = content.get("comprehension_questions") or content.get("questions") or []
     elif kind == "listening":
         text += f"<b>{title}</b>\n\n{body or 'Прослушай материал и ответь на вопрос.'}"
         if item.get("audio_url"):
-            text += f"\n\n🎧 <a href=\"{html_escape(str(item['audio_url']), quote=True)}\">Открыть аудио</a>"
+            text += "\n\n🎧 Слушай запись ниже."
         else:
             transcript = str(content.get("transcript") or "").strip()
             if transcript:
                 text += "\n\n<b>Текст для чтения (аудио не прикреплено):</b>\n" + html_escape(transcript, quote=False)
-        questions = content.get("questions") or content.get("comprehension_questions") or []
     elif kind == "grammar":
         text += f"<b>{title}</b>\n\n{body}"
         rule = str(content.get("rule") or "").strip()
         if rule and rule not in body:
             text += "\n\n" + html_escape(rule, quote=False)
-        questions = content.get("practice") or content.get("questions") or []
     else:
         # Word/phrase cards must not reveal the translation before the learner answers.
         text += f"\n\n<b>Переведи:</b> {title}" if is_exam else f"Как переводится: <b>{title}</b>?"
@@ -266,8 +772,15 @@ def _new_catalogue_render(session):
         if note_translation:
             text += f"\n{html_escape(note_translation, quote=False)}"
 
-    question = questions[0] if questions and isinstance(questions[0], dict) else {}
-    prompt = "" if is_exam else str(question.get("question") or content.get("question") or content.get("prompt") or "").strip()
+    questions = _item_questions(item) if kind in ("dialogue", "listening", "grammar") else []
+    question = _current_question(session, item) if questions else {}
+    if len(questions) > 1:
+        number = _question_index(session, len(questions)) + 1
+        text += f"\n\nВопрос {number} из {len(questions)}"
+    if kind in ("dialogue", "listening", "grammar"):
+        prompt = str(question.get("question") or "").strip()
+    else:
+        prompt = "" if is_exam else str(content.get("question") or content.get("prompt") or "").strip()
     if prompt:
         text += f"\n\n❓ {html_escape(prompt, quote=False)}"
     # Vocabulary exams must always grade against this exact item's translation.
@@ -276,27 +789,27 @@ def _new_catalogue_render(session):
         expected = str(item.get("translation") or "").strip()
     else:
         expected = str(question.get("correct_answer") or content.get("correct_answer") or item.get("translation") or "").strip()
-    # Всегда генерируем варианты (и в экзамене тоже), чтобы не писать текст вручную
+    # Всегда генерируем варианты (и в экзамене тоже), чтобы не писать текст вручную.
+    # A restored session keeps the same option order, so old callback indexes stay valid.
     raw_choices = question.get("options") if isinstance(question.get("options"), list) else content.get("options")
-    choices = list(raw_choices) if isinstance(raw_choices, list) else []
-    if not choices or is_exam:
-        choices = make_choices(item, session.get("catalogue") or [item])
-    choices = list(dict.fromkeys(str(value).strip() for value in choices if str(value).strip()))
-    if expected and expected not in choices:
-        choices.append(expected)
-    if len(choices) < 2:
-        choices = []
-    random.shuffle(choices)
-    session["answer_options"] = choices
-    session["current_expected_answer"] = expected
-    buttons = [(value[:55], f"catalogue:answer:{item['id']}:{i}") for i, value in enumerate(choices[:8])]
-    if not is_exam and kind in ("word", "phrase"):
-        buttons.insert(0, ("🔊 Прослушать произношение", f"catalogue:audio:{item['id']}"))
-    if not choices:
-        if expected:
-            buttons.append(("✍️ Ответить сообщением", f"catalogue:write:{item['id']}"))
-        else:
-            buttons.append(("Отметить как изученное ✓", f"catalogue:done:{item['id']}"))
+    choices = _stable_answer_choices(session, item, expected, raw_choices, is_exam=is_exam)
+    question_index = _question_index(session, len(questions)) if questions else 0
+    if kind in ("dialogue", "listening", "grammar"):
+        buttons = [(value[:55], f"catalogue:answer:{item['id']}:{question_index}:{i}") for i, value in enumerate(choices[:8])]
+        if not choices:
+            if expected:
+                buttons.append(("✍️ Ответить сообщением", f"catalogue:write:{item['id']}:{question_index}"))
+            else:
+                buttons.append(("Отметить как изученное ✓", f"catalogue:done:{item['id']}:{question_index}"))
+    else:
+        buttons = [(value[:55], f"catalogue:answer:{item['id']}:{i}") for i, value in enumerate(choices[:8])]
+        if not is_exam and kind in ("word", "phrase"):
+            buttons.insert(0, ("🔊 Прослушать произношение", f"catalogue:audio:{item['id']}"))
+        if not choices:
+            if expected:
+                buttons.append(("✍️ Ответить сообщением", f"catalogue:write:{item['id']}"))
+            else:
+                buttons.append(("Отметить как изученное ✓", f"catalogue:done:{item['id']}"))
     buttons += [("⏸ Пауза", "catalogue:pause"), ("🏁 Завершить", "catalogue:finish"), ("↩️ Меню", "catalogue:menu")]
     return text, buttons
 
@@ -308,6 +821,73 @@ def _new_plain_text(text):
 def _new_catalogue_snapshot(session,status=None):
     if session and session.get("session_id"):
         db.save_learning_session_snapshot(session,status)
+
+
+# Same filename allowlist as web_admin.local_clip_name. Clips are files the admin uploaded.
+_CLIP_NAME = re.compile(r"^[0-9a-f]{32}\.(mp3|m4a|ogg|opus|wav|webm|mp4|aac)$")
+_CLIPS_DIR = Path(__file__).resolve().parent / "media" / "clips"
+
+
+def _clip_file(audio_url):
+    url = str(audio_url or "").strip()
+    prefix = "/media/clips/"
+    if not url.startswith(prefix):
+        return None
+    name = url[len(prefix):]
+    if not _CLIP_NAME.fullmatch(name):
+        return None
+    root = _CLIPS_DIR.resolve()
+    path = (root / name).resolve()
+    if path.parent != root or not path.is_file():
+        return None
+    return path
+
+
+async def _tg_send_listening_clip(chat_id, session):
+    item = (session.get("queue") or [None])[0]
+    if not isinstance(item, dict) or item.get("item_type") != "listening":
+        return
+    url = str(item.get("audio_url") or "").strip()
+    path = _clip_file(url)
+    try:
+        if path is not None:
+            ext = path.suffix.lower()
+            media = FSInputFile(path)
+            if ext in {".ogg", ".opus"}:
+                sent = await tg_bot.send_voice(chat_id, media)
+            elif ext in {".mp4", ".webm"}:
+                sent = await tg_bot.send_video(chat_id, media)
+            else:
+                sent = await tg_bot.send_audio(chat_id, media)
+        elif url.startswith(("http://", "https://")):
+            sent = await tg_bot.send_audio(chat_id, url)
+        else:
+            return
+        session.setdefault("last_audio_msg_ids", []).append(sent.message_id)
+        session["last_audio_msg_id"] = sent.message_id
+    except Exception as exc:
+        print(f"[Study] Listening clip was not sent: {exc}")
+
+
+def _vk_send_listening_clip(chat_id, session):
+    item = (session.get("queue") or [None])[0]
+    if not isinstance(item, dict) or item.get("item_type") != "listening":
+        return
+    url = str(item.get("audio_url") or "").strip()
+    path = _clip_file(url)
+    try:
+        if path is not None:
+            if path.suffix.lower() in {".ogg", ".opus"}:
+                response = vk_bot.send_voice(chat_id, str(path))
+            else:
+                response = vk_bot.send_file(chat_id, str(path))
+        elif url.startswith(("http://", "https://")):
+            response = vk_bot.send_text(chat_id, "Аудио: " + url)
+        else:
+            return
+        _vk_track_message(session, response)
+    except Exception as exc:
+        print(f"[VK] Listening clip was not sent: {exc}")
 
 
 async def _new_tg_show(chat_id,user_id,key):
@@ -355,20 +935,24 @@ async def _new_tg_show(chat_id,user_id,key):
     kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t,callback_data=c)] for t,c in buttons])
     await asyncio.to_thread(_new_catalogue_snapshot, session)
     previous_card_id = session.get("last_msg_id")
+    card_ready = False
     if previous_card_id:
         try:
             await tg_bot.edit_message_text(text=text, chat_id=chat_id, message_id=previous_card_id, reply_markup=kb)
-            return
+            card_ready = True
         except Exception as exc:
             if "message is not modified" in str(exc).lower():
-                return
-            print(f"[Study] Telegram card edit failed, sending replacement: {exc}")
-            try:
-                await tg_bot.delete_message(chat_id, previous_card_id)
-            except Exception:
-                pass
-    sent = await tg_bot.send_message(chat_id,text,reply_markup=kb)
-    session["last_msg_id"] = sent.message_id
+                card_ready = True
+            else:
+                print(f"[Study] Telegram card edit failed, sending replacement: {exc}")
+                try:
+                    await tg_bot.delete_message(chat_id, previous_card_id)
+                except Exception:
+                    pass
+    if not card_ready:
+        sent = await tg_bot.send_message(chat_id,text,reply_markup=kb)
+        session["last_msg_id"] = sent.message_id
+    await _tg_send_listening_clip(chat_id, session)
 
 
 def _new_vk_show(chat_id,key):
@@ -405,6 +989,7 @@ def _new_vk_show(chat_id,key):
     plain_text = _new_plain_text(text)
     response = vk_bot.send_text(chat_id=chat_id,text=plain_text,inline_keyboard_markup=json.dumps(markup,ensure_ascii=False))
     _vk_track_message(session, response)
+    _vk_send_listening_clip(chat_id, session)
 
 
 @dp.callback_query(F.data.startswith("learn:"))
@@ -427,51 +1012,52 @@ async def tg_new_learning_menu(cb: CallbackQuery):
         if not session: await cb.message.answer("Нет сохранённого занятия для продолжения."); return
     elif action=="stats":
         levels=db.get_user_skill_levels(user["id"]); stats=db.get_learning_statistics(user["id"])
-        names={"vocabulary":"Слова","phrases":"Фразы","grammar":"Грамматика","listening":"Аудирование","speaking":"Разговорная практика"}
-        rows=[f"{names.get(x['skill'],x['skill'])}: <b>{x['cefr_level']}</b> · уверенность {round(float(x.get('confidence') or 0))}%" for x in levels]
-        summary=f"Ответов: {stats['attempts']} · правильных: {stats['accuracy']}%\nОсвоено материалов: {stats['mastered_items']} · в работе над ошибками: {stats['mistakes_items']}"
-        exams=[f"{'✅' if e.get('passed') else '❌'} {e.get('period')}: {e.get('correct_answers',0)}/{e.get('total_questions',0)}" for e in stats["exams"]]
-        await cb.message.answer("📊 <b>Статистика обучения</b>\n\n"+summary+"\n\n<b>Уровни навыков</b>\n"+("\n".join(rows) if rows else "Пока нет данных по уровням.")+"\n\n<b>Последние экзамены</b>\n"+("\n".join(exams) if exams else "Экзаменов пока нет."),parse_mode="HTML"); return
+        await cb.message.answer(_format_learning_stats(stats, levels, html=True), parse_mode="HTML"); return
     elif action=="talk":
         if ai_tutor.get_settings()["enabled"]: AI_TUTOR_SESSIONS[key]=[]; await cb.message.answer("🗣 Диалог начат. Пиши по-английски; /stop_talk — выход.")
         else: await cb.message.answer("Включи локального AI-собеседника в веб-панели.")
         return
     elif action=="reminders":
-        enabled=bool(user.get("study_reminder_enabled"))
-        kb=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🔔 Включить · 19:00 (Москва)",callback_data="learn:reminder:on")],
-            [InlineKeyboardButton(text="🕗 08:00",callback_data="learn:reminder:time:08:00"),
-             InlineKeyboardButton(text="🕛 12:00",callback_data="learn:reminder:time:12:00")],
-            [InlineKeyboardButton(text="🕖 19:00",callback_data="learn:reminder:time:19:00"),
-             InlineKeyboardButton(text="🕙 22:00",callback_data="learn:reminder:time:22:00")],
-            [InlineKeyboardButton(text="🔕 Выключить",callback_data="learn:reminder:off")],
-            [InlineKeyboardButton(text="↩️ Меню",callback_data="learn:menu")],
-        ])
-        await cb.message.answer(f"Уведомления сейчас {'включены' if enabled else 'выключены'}. Часовой пояс: {db.get_user_study_timezone(user['id'])}.",reply_markup=kb); return
-    elif action.startswith("reminder:time:"):
-        t = action.split(":", 2)[2]  # 08:00, 12:00 и т.д.
+        text, kb = tg_reminder_view(user)
+        await cb.message.answer(text, reply_markup=kb, parse_mode="HTML"); return
+    elif action.startswith("reminder:time:") or action=="reminder:on":
+        chosen = "19:00" if action=="reminder:on" else action.split(":", 2)[2]
+        already = bool(user.get("study_reminder_enabled")) and str(user.get("study_reminder_time") or "") == chosen
+        if already:
+            return
         try:
-            db.set_study_reminder(user["id"], True, t, "Europe/Moscow")
-            await cb.message.answer(f"🔔 Напоминания включены ежедневно в {t} (Москва).")
+            db.set_study_reminder(user["id"], True, chosen, db.DEFAULT_STUDY_TIMEZONE)
         except Exception as exc:
             await cb.message.answer(f"Ошибка: {exc}")
+            return
+        user = db.get_or_create_user("tg", cb.from_user.id)
+        text, kb = tg_reminder_view(user)
+        await _tg_edit_or_send(cb.message, text, kb)
         return
-    elif action=="reminder:on":
-        db.set_study_reminder(user["id"],True,"19:00",db.get_user_study_timezone(user["id"]))
-        await cb.message.answer("🔔 Ежедневные напоминания включены на 19:00."); return
     elif action=="reminder:off":
-        db.set_study_reminder(user["id"],False)
-        await cb.message.answer("🔕 Ежедневные напоминания выключены."); return
+        if not user.get("study_reminder_enabled"):
+            return
+        db.set_study_reminder(user["id"], False)
+        user = db.get_or_create_user("tg", cb.from_user.id)
+        text, kb = tg_reminder_view(user)
+        await _tg_edit_or_send(cb.message, text, kb)
+        return
     elif action=="settings":
-     await cb.message.answer("⚙️ Уровни по навыкам пересчитываются автоматически по ответам.\nЧасовой пояс уведомлений по умолчанию — Москва (Europe/Moscow).\nИзменить: /reminder 19:00 Europe/Moscow"); return
+        await cb.message.answer(tg_settings_text(user), parse_mode="HTML"); return
     else:
         course_id = int(action.split(":",1)[1]) if action.startswith("course:") else None
         mode="exam" if action.startswith("exam:") else ("mixed" if course_id is not None else action)
         period=action.split(":",1)[1] if action.startswith("exam:") else "all"
-        item_type=None if mode in ("mixed","exam") or course_id is not None else mode
+        item_type=None if mode in ("mixed","exam", *REVIEW_QUEUE_MODES) or course_id is not None else mode
         try: session=_new_catalogue_session(user["id"],"tg",mode,item_type,period,course_id)
         except Exception as exc: await cb.message.answer(f"Ошибка каталога: {exc}. Примени миграции каталога и прогресса."); return
-        if not session: await cb.message.answer("Нет опубликованных материалов в этом разделе."); return
+        if not session:
+            if mode in REVIEW_QUEUE_MODES:
+                text, kb = tg_main_menu(user)
+                await cb.message.answer(_queue_empty_message(mode) + "\n\n" + text, reply_markup=kb, parse_mode="HTML")
+            else:
+                await cb.message.answer("Нет опубликованных материалов в этом разделе.")
+            return
     SESSIONS[key]=session
     await _new_tg_show(cb.message.chat.id,cb.from_user.id,key)
 
@@ -504,7 +1090,7 @@ async def tg_new_catalogue_action(cb: CallbackQuery):
             session["queue"]=[by_id[int(x)] for x in session.get("batch_ids") or [] if int(x) in by_id]
             session["mode"]="word" if all(x.get("item_type")=="word" for x in session["queue"]) else "mixed"
             session["batch_complete"]=False
-            session["card_stage"]=0
+            _clear_card_answer_state(session)
             session["total_answered"]=0
             session["cards_viewed"]=0
         elif action == "addbatch":
@@ -531,11 +1117,7 @@ async def tg_new_catalogue_action(cb: CallbackQuery):
         elif action == "repeatcard":
             session["card_stage"] = 0
         else:
-            session["queue"].pop(0)
-            session["cards_viewed"] = int(session.get("cards_viewed") or 0) + 1
-            session["card_stage"] = 0
-            if not session["queue"]:
-                session["batch_complete"] = True
+            _complete_recall_card(session)
         _new_catalogue_snapshot(session)
         await cb.answer()
         await _new_tg_show(cb.message.chat.id, cb.from_user.id, key)
@@ -560,30 +1142,39 @@ async def tg_new_catalogue_action(cb: CallbackQuery):
         return
     if action=="write":
         item=session["queue"][0]
-        if int(parts[2]) != int(item["id"]): await cb.answer("Вопрос устарел"); return
+        try:
+            _ensure_current_question(session, item, parts)
+        except (IndexError, ValueError):
+            await cb.answer("Вопрос устарел"); return
         session["awaiting_text_item_id"]=int(item["id"])
         await cb.answer()
         await cb.message.answer("Напиши перевод по-русски одним сообщением." if item.get("item_type") in ("word","phrase") else "Напиши правильный ответ одним сообщением.")
         return
-    item=session["queue"][0]
     try:
-        if int(parts[2])!=int(item["id"]): raise ValueError()
-        answer=session["answer_options"][int(parts[3])] if action=="answer" else "completed"
-    except (IndexError,ValueError):
+        result = _catalogue_answer_action(session, action, parts)
+    except (IndexError, ValueError):
         await cb.answer("Ответ устарел"); return
-    content=item.get("content") if isinstance(item.get("content"),dict) else {}
-    expected=str(session.get("current_expected_answer") or content.get("correct_answer") or item.get("translation") or "")
-    correct=lesson_engine_answer_is_correct(answer, expected) if action=="answer" else True
-    if session.get("mode") == "exam" and not correct:
-        session.setdefault("exam_wrong_item_ids", []).append(int(item["id"]))
-    skill=skill_for_item(item)
-    db.record_learning_item_answer(session["user_id"],item["id"],skill,correct,answer,expected,session.get("session_id"))
-    db.refresh_user_skill_level(session["user_id"],skill)
-    session["queue"].pop(0); session["total_answered"]+=1; session["correct_count"]+=int(correct); session["exam_mistakes"]+=int(not correct); session["answer_options"]=[]
-    if session.get("mode") != "exam" and not session["queue"] and session.get("batch_ids"):
-        session["batch_complete"] = True
-    _new_catalogue_snapshot(session); await cb.answer("Верно" if correct else "Ответ записан",show_alert=not correct)
-    await _new_tg_show(cb.message.chat.id,cb.from_user.id,key)
+    if result["status"] == "unknown":
+        await cb.answer("Неизвестное действие"); return
+    _new_catalogue_snapshot(session)
+    if result["status"] == "recall":
+        if result["correct"]:
+            await cb.answer("Верно")
+        else:
+            await cb.answer(_alert_text(result["feedback"]), show_alert=True)
+        await _new_tg_show(cb.message.chat.id, cb.from_user.id, key)
+        return
+    if result["feedback"]:
+        await cb.answer()
+        try:
+            await cb.message.edit_text(result["feedback"], reply_markup=InlineKeyboardMarkup(inline_keyboard=[]))
+        except Exception:
+            await cb.message.answer(result["feedback"])
+        # Keep this message. The next card is sent below it.
+        session["last_msg_id"] = None
+    else:
+        await cb.answer("Верно")
+    await _new_tg_show(cb.message.chat.id, cb.from_user.id, key)
 
 
 
@@ -593,19 +1184,125 @@ async def tg_new_catalogue_action(cb: CallbackQuery):
 tg_bot = TgBot(token=os.getenv("TG_BOT_TOKEN"))
 
 
-def tg_main_menu(user: dict) -> tuple[str, InlineKeyboardMarkup]:
-    linked = db.is_linked(user)
-    text = (
-        "🇬🇧 <b>English Learning</b>\n\n"
-        "Единая программа по опубликованным материалам. Уровень и прогресс ведутся отдельно по каждому навыку.\n"
-        + ("✅ Telegram и VK связаны — прогресс общий.\n" if linked else "Связать VK: получи код в VK и отправь /link 1234.\n")
-        + "Напоминания: /reminder · настройка: /reminder 19:00 Europe/Berlin"
+def tg_launch_keyboard() -> ReplyKeyboardMarkup:
+    """Buttons that stay above the input, so opening the chat does not require typing."""
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="▶️ Занятие"), KeyboardButton(text="📋 Меню")],
+            [KeyboardButton(text="🔤 Слова"), KeyboardButton(text="💬 Фразы")],
+            [KeyboardButton(text="🎧 Аудирование"), KeyboardButton(text="📖 Грамматика")],
+            [KeyboardButton(text="⏰ Повторить к сроку"), KeyboardButton(text="❌ Только ошибки")],
+            [KeyboardButton(text="🔔 Уведомления"), KeyboardButton(text="⚙️ Настройки")],
+        ],
+        resize_keyboard=True,
+        is_persistent=True,
+        input_field_placeholder="Кнопки внизу запускают бота",
     )
+
+
+TG_LAUNCH_ACTIONS = {
+    "▶️ Занятие": "mixed",
+    "📋 Меню": "menu",
+    "🔤 Слова": "word",
+    "💬 Фразы": "phrase",
+    "🎧 Аудирование": "listening",
+    "📖 Грамматика": "grammar",
+    "⏰ Повторить к сроку": "due",
+    "❌ Только ошибки": "mistakes",
+    "🔔 Уведомления": "reminders",
+    "⚙️ Настройки": "settings",
+}
+
+
+def tg_reminder_view(user: dict) -> tuple[str, InlineKeyboardMarkup]:
+    enabled = bool(user.get("study_reminder_enabled"))
+    current = str(user.get("study_reminder_time") or "")
+    text = f"<b>{db.describe_study_reminder(user)}</b>\n\nОдно время на все дни. Выбранное время заменяет предыдущее."
+    def label(icon: str, value: str) -> str:
+        return f"{'✅ ' if enabled and current == value else ''}{icon} {value}"
+    rows = [
+        [InlineKeyboardButton(text=label("🕗", "08:00"), callback_data="learn:reminder:time:08:00"),
+         InlineKeyboardButton(text=label("🕛", "12:00"), callback_data="learn:reminder:time:12:00")],
+        [InlineKeyboardButton(text=label("🕖", "19:00"), callback_data="learn:reminder:time:19:00"),
+         InlineKeyboardButton(text=label("🕙", "22:00"), callback_data="learn:reminder:time:22:00")],
+    ]
+    if enabled:
+        rows.append([InlineKeyboardButton(text="🔕 Выключить", callback_data="learn:reminder:off")])
+    rows.append([InlineKeyboardButton(text="↩️ Меню", callback_data="learn:menu")])
+    return text, InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def _tg_edit_or_send(message: Message, text: str, keyboard: InlineKeyboardMarkup):
+    try:
+        await message.edit_text(text, reply_markup=keyboard, parse_mode="HTML")
+    except Exception:
+        await message.answer(text, reply_markup=keyboard, parse_mode="HTML")
+
+
+async def _tg_begin(message: Message, user: dict, mode: str, item_type: str | None):
+    key = f"tg:{message.from_user.id}"
+    try:
+        session = _new_catalogue_session(user["id"], "tg", mode, item_type)
+    except Exception as exc:
+        await message.answer(f"Ошибка каталога: {exc}. Примени миграции каталога и прогресса.")
+        return
+    if not session:
+        if mode in REVIEW_QUEUE_MODES:
+            text, kb = tg_main_menu(user)
+            await message.answer(_queue_empty_message(mode) + "\n\n" + text, reply_markup=kb, parse_mode="HTML")
+        else:
+            await message.answer("Нет опубликованных материалов в этом разделе.")
+        return
+    SESSIONS[key] = session
+    await _new_tg_show(message.chat.id, message.from_user.id, key)
+
+
+def study_home_text(user: dict, *, html: bool = False) -> str:
+    title = "<b>Eng Training</b>" if html else "Eng Training"
+    status = db.describe_study_reminder(user)
+    if html:
+        status = f"<b>{status}</b>"
+    return f"🇬🇧 {title}\n\n{status}\n\n Выбери раздел кнопками"
+
+
+def tg_settings_text(user: dict) -> str:
+    if db.is_linked(user):
+        link = "VK уже привязан, прогресс общий."
+    else:
+        link = "Привязка VK: возьми код в боте VK и отправь сюда <code>/link 1234</code>."
+    return (
+        "⚙️ <b>Настройки</b>\n\n"
+        f"{db.describe_study_reminder(user)}\n"
+        "Уровни навыков считаются по ответам.\n\n"
+        + link
+    )
+
+
+async def _tg_handle_launch(message: Message, user: dict, action: str):
+    if action == "menu":
+        text, keyboard = tg_main_menu(user)
+        await message.answer(text, reply_markup=keyboard, parse_mode="HTML")
+        return
+    if action == "reminders":
+        text, keyboard = tg_reminder_view(user)
+        await message.answer(text, reply_markup=keyboard, parse_mode="HTML")
+        return
+    if action == "settings":
+        await message.answer(tg_settings_text(user), parse_mode="HTML")
+        return
+    item_type = None if action in {"mixed", *REVIEW_QUEUE_MODES} else action
+    await _tg_begin(message, user, action, item_type)
+
+
+def tg_main_menu(user: dict) -> tuple[str, InlineKeyboardMarkup]:
+    text = study_home_text(user, html=True)
     rows = [
         [InlineKeyboardButton(text="📚 Смешанное занятие", callback_data="learn:mixed")],
         [InlineKeyboardButton(text="🔤 Слова", callback_data="learn:word"), InlineKeyboardButton(text="💬 Фразы", callback_data="learn:phrase")],
         [InlineKeyboardButton(text="🎧 Аудирование", callback_data="learn:listening"), InlineKeyboardButton(text="🗣 Диалоги", callback_data="learn:dialogue")],
         [InlineKeyboardButton(text="📖 Грамматика", callback_data="learn:grammar")],
+        [InlineKeyboardButton(text="⏰ Повторить к сроку", callback_data="learn:due")],
+        [InlineKeyboardButton(text="❌ Только ошибки", callback_data="learn:mistakes")],
         [InlineKeyboardButton(text="🧭 Тематические курсы", callback_data="learn:courses")],
         [InlineKeyboardButton(text="📝 Экзамены", callback_data="learn:exams")],
         [InlineKeyboardButton(text="📊 Статистика", callback_data="learn:stats")],
@@ -642,51 +1339,62 @@ async def _tg_delete_last(session: dict | None, chat_id: int):
 @dp.message(Command("start", "menu"))
 async def tg_start(message: Message):
     user = db.get_or_create_user("tg", message.from_user.id)
-    text, kb = tg_main_menu(user)
-    await message.answer(text, reply_markup=kb, parse_mode="HTML")
+    await message.answer(study_home_text(user, html=True), reply_markup=tg_launch_keyboard(), parse_mode="HTML")
 
 
 @dp.message(Command("review"))
 async def tg_review_command(message: Message):
     user = db.get_or_create_user("tg", message.from_user.id)
-    key = f"tg:{message.from_user.id}"
-    session = _new_catalogue_session(user["id"], "tg", "word", "word")
-    if not session:
-        await message.answer("В каталоге пока нет опубликованных слов.")
-        return
-    SESSIONS[key] = session
-    await _new_tg_show(message.chat.id, message.from_user.id, key)
+    await _tg_begin(message, user, "due", None)
+
+
+def _reminder_usage() -> str:
+    return "Формат: /reminder 19:00 Europe/Moscow или /reminder off"
+
+
+def _reminder_status(user: dict) -> str:
+    return (
+        db.describe_study_reminder(user) + "\n\n"
+        "Посмотреть в чате: кнопка «🔔 Уведомления».\n"
+        "Изменить: /reminder 19:00 Europe/Moscow\n"
+        "Отключить: /reminder off"
+    )
+
+
+def reminder_reply(user: dict, text: str) -> str:
+    """Apply /reminder or «напоминание» and return the message to send back."""
+    parts = (text or "").strip().split()
+    if not parts:
+        return _reminder_usage()
+    command = parts[0].lstrip("/").split("@", 1)[0].lower()
+    args = parts[1:]
+    if command not in {"reminder", "напоминание"}:
+        return _reminder_usage()
+    if args and args[0].lower() in {"off", "выкл", "стоп"}:
+        db.set_study_reminder(user["id"], False)
+        return "🔕 Ежедневные напоминания отключены."
+    if not args and command == "reminder":
+        return _reminder_status(user)
+    if len(args) > 2:
+        return _reminder_usage()
+    when = args[0] if args else "19:00"
+    zone = args[1] if len(args) == 2 else db.get_user_study_timezone(user["id"])
+    try:
+        saved = db.set_study_reminder(user["id"], True, when, zone)
+    except ValueError as exc:
+        raise ValueError(f"Не удалось сохранить настройки: {exc}") from exc
+    saved_zone = saved.get("study_reminder_timezone") or zone
+    saved_time = saved.get("study_reminder_time") or when
+    return f"🔔 Напоминания включены: ежедневно в {saved_time} ({saved_zone})."
 
 
 @dp.message(Command("reminder"))
 async def tg_reminder_command(message: Message):
     user = db.get_or_create_user("tg", message.from_user.id)
-    parts = (message.text or "").split()
-    if len(parts) == 1:
-        enabled = user.get("study_reminder_enabled", False)
-        when = user.get("study_reminder_time", "19:00")
-        zone = user.get("study_reminder_timezone", "Europe/Berlin")
-        await message.answer(
-            f"Ежедневные напоминания: {'включены' if enabled else 'выключены'}.\n"
-            f"Время: {when} ({zone}).\n\n"
-            "Настроить: /reminder 19:00 Europe/Berlin\n"
-            "Отключить: /reminder off"
-        )
-        return
-    if parts[1].lower() == "off":
-        db.set_study_reminder(user["id"], False)
-        await message.answer("🔕 Ежедневные напоминания отключены.")
-        return
-    if len(parts) not in (2, 3):
-        await message.answer("Формат: /reminder 19:00 Europe/Berlin или /reminder off")
-        return
-    zone = parts[2] if len(parts) == 3 else user.get("study_reminder_timezone", "Europe/Berlin")
     try:
-        db.set_study_reminder(user["id"], True, parts[1], zone)
-    except Exception as exc:
-        await message.answer(f"Не удалось сохранить настройки: {exc}")
-        return
-    await message.answer(f"🔔 Напоминания включены: ежедневно в {parts[1]} ({zone}).")
+        await message.answer(reminder_reply(user, message.text or ""))
+    except ValueError as exc:
+        await message.answer(str(exc))
 
 
 @dp.message(Command("link"))
@@ -728,6 +1436,11 @@ async def tg_talk_stop(message: Message):
 
 @dp.message(F.text)
 async def tg_ai_chat_message(message: Message):
+    launch = TG_LAUNCH_ACTIONS.get((message.text or "").strip())
+    if launch:
+        user = db.get_or_create_user("tg", message.from_user.id)
+        await _tg_handle_launch(message, user, launch)
+        return
     study_key=f"tg:{message.from_user.id}"
     study_session=SESSIONS.get(study_key)
     if study_session and study_session.get("awaiting_text_item_id") and study_session.get("queue"):
@@ -736,21 +1449,9 @@ async def tg_ai_chat_message(message: Message):
             study_session["awaiting_text_item_id"] = None
             await message.answer("Этот вопрос уже сменился. Открой актуальный вопрос и отправь ответ ещё раз.")
             return
-        answer=(message.text or "").strip()[:4000]
-        content=item.get("content") if isinstance(item.get("content"),dict) else {}
-        expected=(str(item.get("translation") or "").strip() if item.get("item_type") in ("word", "phrase")
-                  else str(study_session.get("current_expected_answer") or content.get("correct_answer") or item.get("translation") or "").strip())
-        correct=lesson_engine_answer_is_correct(answer, expected)
-        if study_session.get("mode") == "exam" and not correct:
-            study_session.setdefault("exam_wrong_item_ids", []).append(int(item["id"]))
-        skill=skill_for_item(item)
-        db.record_learning_item_answer(study_session["user_id"],item["id"],skill,correct,answer,expected,study_session.get("session_id"))
-        db.refresh_user_skill_level(study_session["user_id"],skill)
-        study_session["queue"].pop(0); study_session["total_answered"]+=1; study_session["correct_count"]+=int(correct); study_session["exam_mistakes"]+=int(not correct); study_session["awaiting_text_item_id"]=None
-        if study_session.get("mode") != "exam" and not study_session["queue"] and study_session.get("batch_ids"):
-            study_session["batch_complete"] = True; study_session["current_expected_answer"]=""
+        result = _accept_text_answer(study_session, message.text or "")
         _new_catalogue_snapshot(study_session)
-        await message.answer("✅ Ответ принят." if correct else f"❌ Ответ записан. Ожидалось: {expected or 'проверь материал и пример'}.")
+        await message.answer(result["notice"])
         await _new_tg_show(message.chat.id,message.from_user.id,study_key)
         return
     history = AI_TUTOR_SESSIONS.get(f"tg:{message.from_user.id}")
@@ -784,28 +1485,143 @@ vk_bot = VkWorkspaceBot(
 )
 
 
-def vk_send_menu(chat_id: str, user: dict, prefix: str = ""):
-    text = (
-        f"{prefix}🇬🇧 English Learning\n\n"
-        "Единая программа по опубликованным материалам. Прогресс и уровень отслеживаются отдельно по каждому навыку.\n"
-        "Напоминания: напоминание 19:00 Europe/Berlin · отключить: напоминание выкл"
-    )
-    markup = [
-        [{"text":"📚 Смешанное занятие","callbackData":"learn:mixed","style":"primary"}],
-        [{"text":"🔤 Слова","callbackData":"learn:word"},{"text":"💬 Фразы","callbackData":"learn:phrase"}],
-        [{"text":"🎧 Аудирование","callbackData":"learn:listening"},{"text":"🗣 Диалоги","callbackData":"learn:dialogue"}],
-        [{"text":"📖 Грамматика","callbackData":"learn:grammar"}],
-        [{"text":"🧭 Тематические курсы","callbackData":"learn:courses"}],
-        [{"text":"📝 Экзамены","callbackData":"learn:exams"}],
-        [{"text":"📊 Статистика","callbackData":"learn:stats"}],
-        [{"text":"🗨 Разговорная практика","callbackData":"learn:talk"}],
-        [{"text":"🔔 Уведомления","callbackData":"learn:reminders"},{"text":"⚙️ Настройки","callbackData":"learn:settings"}],
-        [{"text":"▶️ Продолжить","callbackData":"learn:resume"},{"text":"🔗 Код привязки к TG","callbackData":"link:gen"}],
+def _vk_buttons(rows: list) -> str:
+    return json.dumps(rows, ensure_ascii=False)
+
+
+def vk_launch_markup() -> list:
+    """Same launcher as the Telegram keyboard. VK shows it under the message."""
+    return [
+        [{"text": "▶️ Занятие", "callbackData": "learn:mixed", "style": "primary"},
+         {"text": "📋 Меню", "callbackData": "learn:menu"}],
+        [{"text": "🔤 Слова", "callbackData": "learn:word"},
+         {"text": "💬 Фразы", "callbackData": "learn:phrase"}],
+        [{"text": "🎧 Аудирование", "callbackData": "learn:listening"},
+         {"text": "📖 Грамматика", "callbackData": "learn:grammar"}],
+        [{"text": "⏰ Повторить к сроку", "callbackData": "learn:due"},
+         {"text": "❌ Только ошибки", "callbackData": "learn:mistakes"}],
+        [{"text": "🔔 Уведомления", "callbackData": "learn:reminders"},
+         {"text": "⚙️ Настройки", "callbackData": "learn:settings"}],
     ]
+
+
+def vk_send_menu(chat_id: str, user: dict, prefix: str = ""):
+    text = f"{prefix}{study_home_text(user)}"
     try:
-        vk_bot.send_text(chat_id=chat_id, text=text, inline_keyboard_markup=json.dumps(markup, ensure_ascii=False))
+        vk_bot.send_text(chat_id=chat_id, text=text, inline_keyboard_markup=_vk_buttons(vk_launch_markup()))
     except Exception as e:
         print(f"[VK] send_menu error: {e}")
+
+
+def vk_sections_markup() -> list:
+    return [
+        [{"text": "📚 Смешанное занятие", "callbackData": "learn:mixed", "style": "primary"}],
+        [{"text": "🔤 Слова", "callbackData": "learn:word"}, {"text": "💬 Фразы", "callbackData": "learn:phrase"}],
+        [{"text": "🎧 Аудирование", "callbackData": "learn:listening"}, {"text": "🗣 Диалоги", "callbackData": "learn:dialogue"}],
+        [{"text": "📖 Грамматика", "callbackData": "learn:grammar"}],
+        [{"text": "⏰ Повторить к сроку", "callbackData": "learn:due"}],
+        [{"text": "❌ Только ошибки", "callbackData": "learn:mistakes"}],
+        [{"text": "🧭 Тематические курсы", "callbackData": "learn:courses"}],
+        [{"text": "📝 Экзамены", "callbackData": "learn:exams"}],
+        [{"text": "📊 Статистика", "callbackData": "learn:stats"}],
+        [{"text": "🗨 Разговорная практика", "callbackData": "learn:talk"}],
+        [{"text": "🔔 Уведомления", "callbackData": "learn:reminders"}, {"text": "⚙️ Настройки", "callbackData": "learn:settings"}],
+        [{"text": "▶️ Продолжить", "callbackData": "learn:resume"}, {"text": "🔗 Код привязки", "callbackData": "link:gen"}],
+    ]
+
+
+def vk_send_sections(chat_id: str, user: dict, prefix: str = ""):
+    text = f"{prefix}{study_home_text(user)}\n\nВсе разделы:"
+    try:
+        vk_bot.send_text(chat_id=chat_id, text=text, inline_keyboard_markup=_vk_buttons(vk_sections_markup()))
+    except Exception as e:
+        print(f"[VK] send_sections error: {e}")
+
+
+def vk_settings_text(user: dict) -> str:
+    link = "Telegram уже привязан, прогресс общий." if db.is_linked(user) else "Код привязки ниже. Отправь его в Telegram: /link 1234"
+    return f"⚙️ Настройки\n\n{db.describe_study_reminder(user)}\nУровни навыков считаются по ответам.\n\n{link}"
+
+
+def _stored_reminder_zone(user: dict) -> str:
+    try:
+        return db.canonical_timezone(user.get("study_reminder_timezone") or db.DEFAULT_STUDY_TIMEZONE)
+    except ValueError:
+        return db.DEFAULT_STUDY_TIMEZONE
+
+
+def vk_reminder_markup(user: dict) -> list:
+    """Time buttons match Telegram. Zone buttons keep the choice even while reminders are off."""
+    enabled = bool(user.get("study_reminder_enabled"))
+    current = str(user.get("study_reminder_time") or "")
+    zone = _stored_reminder_zone(user)
+
+    def time_label(icon: str, value: str) -> str:
+        mark = "✅ " if enabled and current == value else ""
+        return f"{mark}{icon} {value}"
+
+    def zone_label(title: str, name: str) -> str:
+        mark = "✅ " if zone == name else ""
+        return f"{mark}{title}"
+
+    rows = [
+        [
+            {"text": time_label("🕗", "08:00"), "callbackData": "learn:reminder:time:08:00"},
+            {"text": time_label("🕛", "12:00"), "callbackData": "learn:reminder:time:12:00"},
+        ],
+        [
+            {"text": time_label("🕖", "19:00"), "callbackData": "learn:reminder:time:19:00"},
+            {"text": time_label("🕙", "22:00"), "callbackData": "learn:reminder:time:22:00"},
+        ],
+        [
+            {"text": zone_label("Москва", "Europe/Moscow"), "callbackData": "learn:reminder:zone:Europe/Moscow"},
+            {"text": zone_label("Берлин", "Europe/Berlin"), "callbackData": "learn:reminder:zone:Europe/Berlin"},
+            {"text": zone_label("UTC", "UTC"), "callbackData": "learn:reminder:zone:UTC"},
+        ],
+    ]
+    if enabled:
+        rows.append([{"text": "🔕 Выключить", "callbackData": "learn:reminder:off"}])
+    rows.append([{"text": "↩️ Меню", "callbackData": "learn:menu"}])
+    return rows
+
+
+def _vk_open_reminders(bot, chat_id: str, user: dict, query_id: str | None = None):
+    if query_id:
+        bot.answer_callback_query(query_id=query_id, text="Уведомления")
+    text = (
+        f"{db.describe_study_reminder(user)}\n\n"
+        "Одно время на все дни. Выбранное время заменяет предыдущее."
+    )
+    bot.send_text(chat_id=chat_id, text=text, inline_keyboard_markup=_vk_buttons(vk_reminder_markup(user)))
+
+
+def _vk_handle_launch(bot: VkWorkspaceBot, chat_id: str, user: dict, action: str):
+    if action == "menu":
+        vk_send_sections(chat_id, user)
+        return
+    if action == "reminders":
+        _vk_open_reminders(bot, chat_id, user)
+        return
+    if action == "settings":
+        rows = [[{"text": "🔗 Код привязки", "callbackData": "link:gen"},
+                 {"text": "↩️ Меню", "callbackData": "learn:menu"}]]
+        bot.send_text(chat_id=chat_id, text=vk_settings_text(user), inline_keyboard_markup=_vk_buttons(rows))
+        return
+    item_type = None if action in {"mixed", *REVIEW_QUEUE_MODES} else action
+    key = f"vk:{chat_id}"
+    try:
+        session = _new_catalogue_session(user["id"], "vk", action, item_type)
+    except Exception as exc:
+        bot.send_text(chat_id=chat_id, text=f"Ошибка каталога: {exc}. Примени миграции каталога и прогресса.")
+        return
+    if not session:
+        if action in REVIEW_QUEUE_MODES:
+            vk_send_sections(chat_id, user, prefix=_queue_empty_message(action) + "\n\n")
+        else:
+            bot.send_text(chat_id=chat_id, text="Нет опубликованных материалов в этом разделе.")
+        return
+    SESSIONS[key] = session
+    _new_vk_show(chat_id, key)
 
 
 def _vk_message_id(response):
@@ -848,6 +1664,10 @@ def vk_message_cb(bot: VkWorkspaceBot, chat_id: str, text: str):
     print(f"[VK] message from {chat_id}: {text[:80]!r}")
     clean_text = (text or "").strip()
     user = db.get_or_create_user("vk", chat_id)
+    launch = TG_LAUNCH_ACTIONS.get(clean_text)
+    if launch:
+        _vk_handle_launch(bot, chat_id, user, launch)
+        return
     study_key=f"vk:{chat_id}"
     study_session=SESSIONS.get(study_key)
     if study_session and study_session.get("awaiting_text_item_id") and study_session.get("queue"):
@@ -856,21 +1676,10 @@ def vk_message_cb(bot: VkWorkspaceBot, chat_id: str, text: str):
             study_session["awaiting_text_item_id"] = None
             bot.send_text(chat_id=chat_id,text="Этот вопрос уже сменился. Открой актуальный вопрос и отправь ответ ещё раз.")
             return
-        content=item.get("content") if isinstance(item.get("content"),dict) else {}
-        expected=(str(item.get("translation") or "").strip() if item.get("item_type") in ("word", "phrase")
-                  else str(study_session.get("current_expected_answer") or content.get("correct_answer") or item.get("translation") or "").strip())
-        correct=lesson_engine_answer_is_correct(clean_text, expected)
-        if study_session.get("mode") == "exam" and not correct:
-            study_session.setdefault("exam_wrong_item_ids", []).append(int(item["id"]))
-        skill=skill_for_item(item)
-        db.record_learning_item_answer(study_session["user_id"],item["id"],skill,correct,clean_text[:4000],expected,study_session.get("session_id"))
-        db.refresh_user_skill_level(study_session["user_id"],skill)
-        study_session["queue"].pop(0); study_session["total_answered"]+=1; study_session["correct_count"]+=int(correct); study_session["exam_mistakes"]+=int(not correct); study_session["awaiting_text_item_id"]=None
-        if study_session.get("mode") != "exam" and not study_session["queue"] and study_session.get("batch_ids"):
-            study_session["batch_complete"] = True
+        result = _accept_text_answer(study_session, clean_text)
         _new_catalogue_snapshot(study_session)
-        bot.send_text(chat_id=chat_id,text="Ответ принят." if correct else f"Ответ записан. Ожидалось: {expected or 'проверь материал и пример'}.")
-        _new_vk_show(chat_id,study_key)
+        bot.send_text(chat_id=chat_id, text=result["notice"])
+        _new_vk_show(chat_id, study_key)
         return
 
     if clean_text.lower() in ("/link", "код", "привязка", "/start", "старт", "меню", "/menu", "start"):
@@ -888,19 +1697,16 @@ def vk_message_cb(bot: VkWorkspaceBot, chat_id: str, text: str):
         vk_send_menu(chat_id, user)
         return
 
-    if clean_text.lower().startswith("напоминание"):
-        parts = clean_text.split()
+    lowered = clean_text.lower()
+    if lowered in {"/review", "review", "повторить", "повторение", "повторить к сроку"}:
+        _vk_handle_launch(bot, chat_id, user, "due")
+        return
+
+    if lowered.startswith("напоминание") or lowered.startswith("/reminder") or lowered.startswith("/напоминание"):
         try:
-            if len(parts) > 1 and parts[1].lower() in ("выкл", "off", "стоп"):
-                db.set_study_reminder(user["id"], False)
-                bot.send_text(chat_id=chat_id, text="🔕 Ежедневные напоминания отключены.")
-            else:
-                reminder_time = parts[1] if len(parts) > 1 else "19:00"
-                zone = parts[2] if len(parts) > 2 else user.get("study_reminder_timezone", "Europe/Berlin")
-                db.set_study_reminder(user["id"], True, reminder_time, zone)
-                bot.send_text(chat_id=chat_id, text=f"🔔 Напоминания включены: ежедневно в {reminder_time} ({zone}). Для отключения напишите «напоминание выкл».")
-        except Exception as exc:
-            bot.send_text(chat_id=chat_id, text=f"Не удалось сохранить настройки: {exc}")
+            bot.send_text(chat_id=chat_id, text=reminder_reply(user, clean_text))
+        except ValueError as exc:
+            bot.send_text(chat_id=chat_id, text=str(exc))
         return
 
     ai_key = f"vk:{chat_id}"
@@ -952,43 +1758,72 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
             rows=[[{"text":t,"callbackData":"learn:exam:"+p}] for t,p in [("Сегодня","today"),("7 дней","week"),("14 дней","two_weeks"),("Весь каталог","all")]]
             bot.send_text(chat_id=chat_id,text="📝 Экзамены:",inline_keyboard_markup=json.dumps(rows,ensure_ascii=False)); return
         if action=="menu":
-            bot.answer_callback_query(query_id=query_id,text="Меню"); vk_send_menu(chat_id,user); return
+            bot.answer_callback_query(query_id=query_id,text="Меню"); vk_send_sections(chat_id,user); return
         if action=="resume":
             session=_new_catalogue_resume(user["id"],"vk")
             if not session: bot.answer_callback_query(query_id=query_id,text="Нет сохранённого занятия",show_alert=True); return
         elif action=="stats":
             levels=db.get_user_skill_levels(user["id"]); stats=db.get_learning_statistics(user["id"])
-            body="\n".join(f"{x['skill']}: {x['cefr_level']} ({round(float(x.get('confidence') or 0))}%)" for x in levels) or "Пока нет данных."
-            exams="\n".join(f"{'PASS' if e.get('passed') else 'FAIL'} {e.get('period')}: {e.get('correct_answers',0)}/{e.get('total_questions',0)}" for e in stats["exams"]) or "Экзаменов пока нет."
-            summary=f"Ответов: {stats['attempts']} · правильных: {stats['accuracy']}%\nОсвоено: {stats['mastered_items']} · ошибки: {stats['mistakes_items']}"
-            bot.answer_callback_query(query_id=query_id,text="Статистика"); bot.send_text(chat_id=chat_id,text="📊 Статистика обучения\n"+summary+"\n\nУровни навыков\n"+body+"\n\nПоследние экзамены\n"+exams); return
+            bot.answer_callback_query(query_id=query_id,text="Статистика")
+            bot.send_text(chat_id=chat_id,text=_format_learning_stats(stats, levels, html=False)); return
         elif action=="talk":
             if ai_tutor.get_settings()["enabled"]: AI_TUTOR_SESSIONS[f"vk:{chat_id}"]=[]; bot.send_text(chat_id=chat_id,text="Диалог начат. Пиши по-английски; выход: стоп диалог.")
             else: bot.send_text(chat_id=chat_id,text="Включи AI-собеседника в веб-панели.")
             bot.answer_callback_query(query_id=query_id,text="Готово"); return
         elif action=="reminders":
-            enabled=bool(user.get("study_reminder_enabled"))
-            rows=[[{"text":"🔔 Включить · 19:00","callbackData":"learn:reminder:on"}],[{"text":"🔕 Выключить","callbackData":"learn:reminder:off"}]]
-            bot.answer_callback_query(query_id=query_id,text="Уведомления")
-            bot.send_text(chat_id=chat_id,text=f"Уведомления сейчас {'включены' if enabled else 'выключены'}. Часовой пояс: {db.get_user_study_timezone(user['id'])}.",inline_keyboard_markup=json.dumps(rows,ensure_ascii=False)); return
-        
-        elif action=="reminder:on":
-            db.set_study_reminder(user["id"],True,"19:00",db.get_user_study_timezone(user["id"]))
-            bot.answer_callback_query(query_id=query_id,text="Включено"); bot.send_text(chat_id=chat_id,text="🔔 Напоминания включены на 19:00."); return
+            _vk_open_reminders(bot, chat_id, user, query_id); return
+        elif action.startswith("reminder:time:") or action=="reminder:on":
+            chosen = "19:00" if action=="reminder:on" else action.split(":", 2)[2]
+            if bool(user.get("study_reminder_enabled")) and str(user.get("study_reminder_time") or "") == chosen:
+                bot.answer_callback_query(query_id=query_id, text="Уведомления")
+                return
+            try:
+                db.set_study_reminder(user["id"], True, chosen, _stored_reminder_zone(user))
+            except Exception as exc:
+                bot.answer_callback_query(query_id=query_id, text="Ошибка", show_alert=True)
+                bot.send_text(chat_id=chat_id, text=f"Ошибка: {exc}")
+                return
+            _vk_open_reminders(bot, chat_id, db.get_or_create_user("vk", chat_id), query_id)
+            return
+        elif action.startswith("reminder:zone:"):
+            try:
+                chosen = db.canonical_timezone(action.split(":", 2)[2])
+            except ValueError as exc:
+                bot.answer_callback_query(query_id=query_id, text="Ошибка", show_alert=True)
+                bot.send_text(chat_id=chat_id, text=f"Ошибка: {exc}")
+                return
+            if _stored_reminder_zone(user) == chosen:
+                bot.answer_callback_query(query_id=query_id, text="Уведомления")
+                return
+            db.set_study_timezone(user["id"], chosen)
+            _vk_open_reminders(bot, chat_id, db.get_or_create_user("vk", chat_id), query_id)
+            return
         elif action=="reminder:off":
-            db.set_study_reminder(user["id"],False)
-            bot.answer_callback_query(query_id=query_id,text="Выключено"); bot.send_text(chat_id=chat_id,text="🔕 Напоминания выключены."); return
+            if not user.get("study_reminder_enabled"):
+                bot.answer_callback_query(query_id=query_id, text="Уведомления")
+                return
+            db.set_study_reminder(user["id"], False)
+            _vk_open_reminders(bot, chat_id, db.get_or_create_user("vk", chat_id), query_id)
+            return
         elif action=="settings":
-            bot.answer_callback_query(query_id=query_id,text="Настройки"); bot.send_text(chat_id=chat_id,text="Уровни навыков пересчитываются автоматически. Часовой пояс: команда «напоминание 19:00 Europe/Berlin»."); return
+            bot.answer_callback_query(query_id=query_id,text="Настройки")
+            rows=[[{"text":"🔗 Код привязки","callbackData":"link:gen"},{"text":"↩️ Меню","callbackData":"learn:menu"}]]
+            bot.send_text(chat_id=chat_id,text=vk_settings_text(user),inline_keyboard_markup=_vk_buttons(rows)); return
         else:
             course_id = int(action.split(":",1)[1]) if action.startswith("course:") else None
             mode="exam" if action.startswith("exam:") else ("mixed" if course_id is not None else action)
             period=action.split(":",1)[1] if action.startswith("exam:") else "all"
-            item_type=None if mode in ("mixed","exam") or course_id is not None else mode
+            item_type=None if mode in ("mixed","exam", *REVIEW_QUEUE_MODES) or course_id is not None else mode
             try: session=_new_catalogue_session(user["id"],"vk",mode,item_type,period,course_id)
             except Exception as exc:
                 bot.answer_callback_query(query_id=query_id,text="Ошибка каталога",show_alert=True); bot.send_text(chat_id=chat_id,text=f"Ошибка: {exc}. Примени миграции каталога и прогресса."); return
-            if not session: bot.answer_callback_query(query_id=query_id,text="Нет опубликованных материалов",show_alert=True); return
+            if not session:
+                if mode in REVIEW_QUEUE_MODES:
+                    bot.answer_callback_query(query_id=query_id,text="Пока пусто")
+                    vk_send_sections(chat_id, user, prefix=_queue_empty_message(mode) + "\n\n")
+                else:
+                    bot.answer_callback_query(query_id=query_id,text="Нет опубликованных материалов",show_alert=True)
+                return
         SESSIONS[s_key]=session; bot.answer_callback_query(query_id=query_id,text="Начинаем"); _new_vk_show(chat_id,s_key); return
     if cb_data.startswith("catalogue:"):
         parts=cb_data.split(":"); session=SESSIONS.get(s_key)
@@ -1005,7 +1840,7 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
                 session["queue"]=[by_id[int(x)] for x in session.get("batch_ids") or [] if int(x) in by_id]
                 session["mode"]="word" if all(x.get("item_type")=="word" for x in session["queue"]) else "mixed"
                 session["batch_complete"]=False
-                session["card_stage"]=0
+                _clear_card_answer_state(session)
                 session["total_answered"]=0
                 session["cards_viewed"]=0
             elif action == "addbatch":
@@ -1032,11 +1867,7 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
             elif action == "repeatcard":
                 session["card_stage"] = 0
             else:
-                session["queue"].pop(0)
-                session["cards_viewed"] = int(session.get("cards_viewed") or 0) + 1
-                session["card_stage"] = 0
-                if not session["queue"]:
-                    session["batch_complete"] = True
+                _complete_recall_card(session)
             _new_catalogue_snapshot(session)
             bot.answer_callback_query(query_id=query_id,text="Готово")
             _new_vk_show(chat_id,s_key)
@@ -1060,29 +1891,35 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
             return
         if action=="write":
             item=session["queue"][0]
-            if int(parts[2]) != int(item["id"]): bot.answer_callback_query(query_id=query_id,text="Вопрос устарел"); return
+            try:
+                _ensure_current_question(session, item, parts)
+            except (IndexError, ValueError):
+                bot.answer_callback_query(query_id=query_id,text="Вопрос устарел"); return
             session["awaiting_text_item_id"]=int(item["id"])
             bot.answer_callback_query(query_id=query_id,text="Отправь ответ сообщением")
             bot.send_text(chat_id=chat_id,text="Напиши перевод по-русски одним сообщением." if item.get("item_type") in ("word","phrase") else "Напиши правильный ответ одним сообщением.")
             return
-        item=session["queue"][0]
         try:
-            if int(parts[2])!=int(item["id"]): raise ValueError()
-            answer=session["answer_options"][int(parts[3])] if action=="answer" else "completed"
-        except (IndexError,ValueError):
+            result = _catalogue_answer_action(session, action, parts)
+        except (IndexError, ValueError):
             bot.answer_callback_query(query_id=query_id,text="Ответ устарел"); return
-        content=item.get("content") if isinstance(item.get("content"),dict) else {}
-        expected=str(session.get("current_expected_answer") or content.get("correct_answer") or item.get("translation") or "")
-        correct=answer.casefold()==expected.casefold() if action=="answer" else True
-        if session.get("mode") == "exam" and not correct:
-            session.setdefault("exam_wrong_item_ids", []).append(int(item["id"]))
-        skill=skill_for_item(item)
-        db.record_learning_item_answer(session["user_id"],item["id"],skill,correct,answer,expected,session.get("session_id"))
-        db.refresh_user_skill_level(session["user_id"],skill)
-        session["queue"].pop(0); session["total_answered"]+=1; session["correct_count"]+=int(correct); session["exam_mistakes"]+=int(not correct); session["answer_options"]=[]
-        if session.get("mode") != "exam" and not session["queue"] and session.get("batch_ids"):
-            session["batch_complete"] = True
-        _new_catalogue_snapshot(session); bot.answer_callback_query(query_id=query_id,text="Ответ записан"); _new_vk_show(chat_id,s_key); return
+        if result["status"] == "unknown":
+            bot.answer_callback_query(query_id=query_id,text="Неизвестное действие"); return
+        _new_catalogue_snapshot(session)
+        if result["status"] == "recall":
+            if result["correct"]:
+                bot.answer_callback_query(query_id=query_id,text="Верно")
+            else:
+                bot.answer_callback_query(query_id=query_id,text=_alert_text(result["feedback"]),show_alert=True)
+            _new_vk_show(chat_id,s_key)
+            return
+        if result["feedback"]:
+            bot.answer_callback_query(query_id=query_id,text="Неверно")
+            bot.send_text(chat_id=chat_id,text=result["feedback"])
+        else:
+            bot.answer_callback_query(query_id=query_id,text="Ответ записан")
+        _new_vk_show(chat_id,s_key)
+        return
 
     if cb_data == "link:gen":
         code = db.generate_vk_link_code(chat_id)
@@ -1136,43 +1973,61 @@ def run_vk_bot():
     vk_bot.start_polling()
 
 
+def _reminder_text(stats: dict, total_items: int) -> str:
+    return (
+        "📚 Пора продолжить английский!\n"
+        f"Освоено материалов: {stats['mastered_items']} из {total_items} · в работе над ошибками: {stats['mistakes_items']}\n"
+        f"К повторению сегодня: {int(stats.get('due_count') or 0)}\n"
+        "Откройте /menu и выберите занятие или повторение."
+    )
+
+
+async def _send_study_reminders():
+    """Send today's reminder. The published catalogue is read once per ready batch."""
+    ready = []
+    for user in db.get_reminder_users():
+        try:
+            zone = db.study_zone(user.get("study_reminder_timezone"))
+            local_now = datetime.now(zone)
+            if local_now.strftime("%H:%M") < (user.get("study_reminder_time") or "19:00"):
+                continue
+            local_date = local_now.date().isoformat()
+            if str(user.get("last_reminder_date") or "")[:10] == local_date:
+                continue
+            ready.append((user, local_date))
+        except Exception as exc:
+            print(f"[Reminder] User {user.get('id')} failed: {exc}")
+    if not ready:
+        return
+    total_items = len(db.get_all_published_learning_items())
+    for user, local_date in ready:
+        try:
+            stats = db.get_learning_statistics(user["id"])
+            due_text = _reminder_text(stats, total_items)
+            delivered = False
+            if user.get("tg_id"):
+                try:
+                    await tg_bot.send_message(int(user["tg_id"]), due_text)
+                    delivered = True
+                except Exception as exc:
+                    print(f"[Reminder] Telegram delivery failed for user {user['id']}: {exc}")
+            if not delivered and user.get("vk_id"):
+                try:
+                    vk_bot.send_text(chat_id=str(user["vk_id"]), text=due_text)
+                    delivered = True
+                except Exception as exc:
+                    print(f"[Reminder] VK delivery failed for user {user['id']}: {exc}")
+            if delivered:
+                db.mark_reminder_sent(user["id"], local_date)
+        except Exception as exc:
+            print(f"[Reminder] User {user.get('id')} failed: {exc}")
+
+
 async def study_reminder_loop():
     """Send opted-in daily reminders in each user's configured timezone."""
     while True:
         try:
-            for user in db.get_reminder_users():
-                try:
-                    zone = ZoneInfo(user.get("study_reminder_timezone") or "Europe/Berlin")
-                    local_now = datetime.now(zone)
-                    if local_now.strftime("%H:%M") < (user.get("study_reminder_time") or "19:00"):
-                        continue
-                    local_date = local_now.date().isoformat()
-                    if str(user.get("last_reminder_date") or "")[:10] == local_date:
-                        continue
-                    stats = db.get_learning_statistics(user["id"])
-                    total_items = len(db.get_all_published_learning_items())
-                    due_text = (
-                        f"📚 Пора продолжить английский!\n"
-                        f"Освоено материалов: {stats['mastered_items']} из {total_items} · в работе над ошибками: {stats['mistakes_items']}\n"
-                        f"Откройте /menu и выберите занятие или повторение."
-                    )
-                    delivered = False
-                    if user.get("tg_id"):
-                        try:
-                            await tg_bot.send_message(int(user["tg_id"]), due_text)
-                            delivered = True
-                        except Exception as exc:
-                            print(f"[Reminder] Telegram delivery failed for user {user['id']}: {exc}")
-                    if not delivered and user.get("vk_id"):
-                        try:
-                            vk_bot.send_text(chat_id=str(user["vk_id"]), text=due_text)
-                            delivered = True
-                        except Exception as exc:
-                            print(f"[Reminder] VK delivery failed for user {user['id']}: {exc}")
-                    if delivered:
-                        db.mark_reminder_sent(user["id"], local_date)
-                except Exception as exc:
-                    print(f"[Reminder] User {user.get('id')} failed: {exc}")
+            await _send_study_reminders()
         except Exception as exc:
             print(f"[Reminder] Scheduler error: {exc}")
         await asyncio.sleep(30)
@@ -1188,6 +2043,11 @@ async def main():
     print("Запуск ежедневных напоминаний...")
     asyncio.create_task(study_reminder_loop())
     print("Запуск Telegram бота...")
+    await tg_bot.set_my_commands([
+        BotCommand(command="start", description="Открыть меню"),
+        BotCommand(command="menu", description="Открыть меню"),
+        BotCommand(command="reminder", description="Когда включены уведомления"),
+    ])
     await dp.start_polling(tg_bot)
 
 

@@ -1,11 +1,70 @@
 import os
 import random
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
+
 from dotenv import load_dotenv
 from local_store import supabase, init_db
 
 load_dotenv()
 init_db()
+
+DEFAULT_STUDY_TIMEZONE = "Europe/Moscow"
+# Moscow has not observed daylight saving time since 2014.
+_MOSCOW_FIXED_OFFSET = timezone(timedelta(hours=3))
+_TIMEZONE_ALIASES = {
+    "moscow": "Europe/Moscow",
+    "москва": "Europe/Moscow",
+    "msk": "Europe/Moscow",
+    "мск": "Europe/Moscow",
+    "europe/moscow": "Europe/Moscow",
+    "berlin": "Europe/Berlin",
+    "берлин": "Europe/Berlin",
+    "europe/berlin": "Europe/Berlin",
+    "utc": "UTC",
+    "gmt": "UTC",
+}
+
+
+def canonical_timezone(name: str | None, default: str = DEFAULT_STUDY_TIMEZONE) -> str:
+    """Return an IANA name. Moscow stays valid when the tz database is missing."""
+    raw = (name or "").strip().replace("\\", "/").replace("⁄", "/").replace("∕", "/")
+    key = _TIMEZONE_ALIASES.get(raw.casefold(), raw or default)
+    if _zone_exists(key):
+        return key
+    folded = key.casefold()
+    for candidate in _known_zones():
+        if candidate.casefold() == folded:
+            return candidate
+    if key == DEFAULT_STUDY_TIMEZONE:
+        return key
+    raise ValueError("Неизвестный часовой пояс. Например: Europe/Moscow")
+
+
+def study_zone(name: str | None = None):
+    """Timezone used for reminder delivery and exam day boundaries."""
+    key = canonical_timezone(name)
+    try:
+        return ZoneInfo(key)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        if key == DEFAULT_STUDY_TIMEZONE:
+            return _MOSCOW_FIXED_OFFSET
+        raise ValueError("Неизвестный часовой пояс. Например: Europe/Moscow")
+
+
+def _zone_exists(key: str) -> bool:
+    try:
+        ZoneInfo(key)
+        return True
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return False
+
+
+def _known_zones() -> set[str]:
+    try:
+        return set(available_timezones())
+    except Exception:
+        return set()
 
 
 def get_or_create_user(platform: str, external_id: str | int) -> dict:
@@ -16,7 +75,10 @@ def get_or_create_user(platform: str, external_id: str | int) -> dict:
     if res.data:
         return res.data[0]
 
-    new_user = supabase.table("users").insert({col: val}).execute()
+    new_user = supabase.table("users").insert({
+        col: val,
+        "study_reminder_timezone": DEFAULT_STUDY_TIMEZONE,
+    }).execute()
     return new_user.data[0]
 
 
@@ -131,7 +193,7 @@ def link_tg_by_code(tg_user_id: int, code: str) -> tuple[bool, str]:
         target_update.update({
             "study_reminder_enabled": True,
             "study_reminder_time": temp_tg_user.get("study_reminder_time") or "19:00",
-            "study_reminder_timezone": temp_tg_user.get("study_reminder_timezone") or "Europe/Moscow",
+            "study_reminder_timezone": temp_tg_user.get("study_reminder_timezone") or DEFAULT_STUDY_TIMEZONE,
             "last_reminder_date": temp_tg_user.get("last_reminder_date"),
         })
     supabase.table("users").update(target_update).eq("id", target_user["id"]).execute()
@@ -195,29 +257,26 @@ def get_user_study_timezone(user_id: str) -> str:
         supabase.table("user_settings").select("timezone")
         .eq("user_id", user_id).limit(1).execute().data or []
     )
-    if settings and settings[0].get("timezone"):
-        return str(settings[0]["timezone"])
-    rows = (
-        supabase.table("users").select("study_reminder_timezone")
-        .eq("id", user_id).limit(1).execute().data or []
-    )
-    return str(rows[0].get("study_reminder_timezone") or "Europe/Moscow") if rows else "Europe/Moscow"
+    raw = str(settings[0]["timezone"]) if settings and settings[0].get("timezone") else ""
+    if not raw:
+        rows = (
+            supabase.table("users").select("study_reminder_timezone")
+            .eq("id", user_id).limit(1).execute().data or []
+        )
+        raw = str(rows[0].get("study_reminder_timezone") or "") if rows else ""
+    try:
+        return canonical_timezone(raw or DEFAULT_STUDY_TIMEZONE)
+    except ValueError:
+        return DEFAULT_STUDY_TIMEZONE
 
 
-def get_recently_studied_item_ids(user_id: str, period: str, timezone_name: str = "Europe/Moscow") -> list[int]:
+def get_recently_studied_item_ids(user_id: str, period: str, timezone_name: str = DEFAULT_STUDY_TIMEZONE) -> list[int]:
     """Return catalogue item IDs answered by this learner in the selected exam window."""
-    from zoneinfo import ZoneInfo
     if period not in {"today", "week", "two_weeks"}:
         raise ValueError("Unsupported recent-study period")
-    try:
-        zone = ZoneInfo(timezone_name)
-    except Exception:
-        zone = ZoneInfo("Europe/Moscow")
-    now = datetime.now(zone)
-    if period == "today":
-        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    else:
-        start = now - timedelta(days=7 if period == "week" else 14)
+    from learning_runtime import exam_window_start
+    now = datetime.now(study_zone(timezone_name))
+    start = exam_window_start(period, now)
     rows = (
         supabase.table("answer_events").select("item_id")
         .eq("user_id", user_id).gte("created_at", start.astimezone(timezone.utc).isoformat())
@@ -460,10 +519,11 @@ def complete_exam_attempt(session_id: int, correct_answers: int, mistakes: int) 
         return None
     row = rows[0]
     now = datetime.now(timezone.utc).isoformat()
+    from learning_runtime import exam_passed
     correct_answers = max(0, int(correct_answers))
     mistakes = max(0, int(mistakes))
     total = int(row.get("total_questions") or 0)
-    passed = (correct_answers + mistakes >= total) and mistakes <= 2
+    passed = exam_passed(correct_answers, mistakes, total)
     result = supabase.table("exam_attempts").update({
         "correct_answers": correct_answers,
         "mistakes": mistakes,
@@ -472,6 +532,26 @@ def complete_exam_attempt(session_id: int, correct_answers: int, mistakes: int) 
     }).eq("id", row["id"]).execute().data
     return result[0] if result else None
 
+
+
+def _due_review_counts(progress, now, day_start) -> tuple[int, int]:
+    """Count arrived reviews, and the subset strictly before the local midnight."""
+    from lesson_engine import _parsed_review_time
+
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    if day_start.tzinfo is None:
+        day_start = day_start.replace(tzinfo=timezone.utc)
+    due_count = 0
+    overdue_count = 0
+    for row in progress or []:
+        parsed = _parsed_review_time(row.get("next_review") if isinstance(row, dict) else None)
+        if parsed is None or parsed > now:
+            continue
+        due_count += 1
+        if parsed < day_start:
+            overdue_count += 1
+    return due_count, overdue_count
 
 
 def get_learning_statistics(user_id: str) -> dict:
@@ -495,12 +575,18 @@ def get_learning_statistics(user_id: str) -> dict:
         entry = skills.setdefault(skill, {"attempts": 0, "correct": 0})
         entry["attempts"] += 1
         entry["correct"] += int(bool(row.get("is_correct")))
+    zone = study_zone(get_user_study_timezone(user_id))
+    now = datetime.now(zone)
+    day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    due_count, overdue_count = _due_review_counts(progress, now, day_start)
     return {
         "attempts": len(events),
         "correct": correct,
         "accuracy": round(correct * 100 / len(events), 1) if events else 0.0,
         "mastered_items": sum(1 for row in progress if int(row.get("mastery_score") or 0) >= 80),
         "mistakes_items": sum(1 for row in progress if row.get("in_mistakes_pool")),
+        "due_count": due_count,
+        "overdue_count": overdue_count,
         "skills": skills,
         "exams": exams,
     }
@@ -573,15 +659,36 @@ def refresh_user_skill_level(user_id: str, skill: str, window: int = 20) -> dict
         int(current.get("sample_count") or 0) + len(new_events),
     )
 
-def set_study_reminder(user_id: str, enabled: bool, reminder_time: str = "19:00", timezone_name: str = "Europe/Moscow") -> dict:
+_TIMEZONE_LABELS = {
+    "Europe/Moscow": "Москва",
+    "Europe/Berlin": "Берлин",
+    "UTC": "UTC",
+}
+
+
+def timezone_label(name: str | None) -> str:
+    """Russian name of a study zone. An unknown saved value falls back to Moscow."""
+    try:
+        key = canonical_timezone(name or DEFAULT_STUDY_TIMEZONE)
+    except ValueError:
+        key = DEFAULT_STUDY_TIMEZONE
+    return _TIMEZONE_LABELS.get(key, key)
+
+
+def describe_study_reminder(user: dict) -> str:
+    """Say whether the daily reminder is on, and name its clock and zone."""
+    if not bool(user.get("study_reminder_enabled")):
+        return "Уведомления выключены."
+    when = str(user.get("study_reminder_time") or "").strip() or "19:00"
+    zone = timezone_label(user.get("study_reminder_timezone"))
+    return f"Уведомления включены: каждый день в {when} ({zone})."
+
+
+def set_study_reminder(user_id: str, enabled: bool, reminder_time: str = "19:00", timezone_name: str = DEFAULT_STUDY_TIMEZONE) -> dict:
     """Save a user's daily reminder preference."""
     payload = {"study_reminder_enabled": enabled}
     if enabled:
-        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-        try:
-            ZoneInfo(timezone_name)
-        except (ZoneInfoNotFoundError, ValueError):
-            raise ValueError("Неизвестный часовой пояс. Например: Europe/Moscow")
+        timezone_name = canonical_timezone(timezone_name)
         if len(reminder_time) != 5 or reminder_time[2] != ":":
             raise ValueError("Время должно быть в формате ЧЧ:ММ")
         try:
@@ -604,6 +711,26 @@ def set_study_reminder(user_id: str, enabled: bool, reminder_time: str = "19:00"
         settings_payload["notification_time"] = reminder_time
     supabase.table("user_settings").upsert(settings_payload, on_conflict="user_id").execute()
     return result.data[0] if result.data else payload
+
+
+def set_study_timezone(user_id: str, timezone_name: str) -> dict:
+    """Change only the study timezone. The reminder stays on or off as it was."""
+    timezone_name = canonical_timezone(timezone_name)
+    result = supabase.table("users").update({
+        "study_reminder_timezone": timezone_name,
+    }).eq("id", user_id).execute()
+    saved = result.data[0] if result.data else {}
+    existing = (
+        supabase.table("user_settings").select("user_id")
+        .eq("user_id", user_id).limit(1).execute().data or []
+    )
+    settings_payload = {"user_id": user_id, "timezone": timezone_name}
+    if not existing and saved:
+        settings_payload["notifications_enabled"] = bool(saved.get("study_reminder_enabled"))
+        if saved.get("study_reminder_time"):
+            settings_payload["notification_time"] = saved["study_reminder_time"]
+    supabase.table("user_settings").upsert(settings_payload, on_conflict="user_id").execute()
+    return saved or {"study_reminder_timezone": timezone_name}
 
 
 def get_reminder_users() -> list[dict]:
