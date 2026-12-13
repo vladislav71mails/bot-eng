@@ -1,0 +1,36 @@
+{
+  "format": "english-learning-catalogue-v1",
+  "items": [
+    {
+      "item_type": "word",
+      "title": "appointment",
+      "level": "A2",
+      "status": "draft",
+      "category": "everyday",
+      "topic": "scheduling",
+      "body": "A planned meeting at a particular time.",
+      "translation": "встреча; запись",
+      "example": "I have a doctor's appointment at ten.",
+      "example_translation": "У меня запись к врачу на десять.",
+      "content": {
+        "part_of_speech": "noun",
+        "pronunciation": "/əˈpɔɪntmənt/",
+        "pronunciation_ru": "эпóйнтмэнт",
+        "pronunciation_note": "",
+        "register": "neutral",
+        "collocations": [
+          "make an appointment",
+          "cancel an appointment"
+        ],
+        "synonyms": [
+          "meeting"
+        ],
+        "notes": "Often used for professional or service visits."
+      },
+      "tags": [
+        "high-frequency",
+        "daily-life"
+      ]
+    }
+  ]
+}

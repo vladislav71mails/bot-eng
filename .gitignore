@@ -5,3 +5,10 @@ __pycache__/
 *.pyc
 .venv/
 audio_cache/
+ai_settings.json
+
+# Local-first learning database and SQLite sidecar files
+data/*.db
+data/*.db-wal
+data/*.db-shm
+backups/

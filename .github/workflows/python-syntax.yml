@@ -1,0 +1,36 @@
+name: Python syntax check
+
+on:
+  push:
+    branches:
+      - feature/english-study-dashboard
+  pull_request:
+    branches:
+      - feature/english-study-dashboard
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile application modules
+        run: python -m compileall -q db.py main.py web_admin.py vk_client.py tts_engine.py lesson_engine.py learning_runtime.py
+      - name: Run lesson engine unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Check dashboard JavaScript syntax
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          html = Path("templates/index.html").read_text(encoding="utf-8")
+          scripts = re.findall(r"<script>(.*?)</script>", html, flags=re.S)
+          if not scripts:
+              raise SystemExit("No inline dashboard script found")
+          Path("/tmp/dashboard.js").write_text(scripts[-1], encoding="utf-8")
+          PY
+          node --check /tmp/dashboard.js
