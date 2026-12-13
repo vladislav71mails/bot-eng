@@ -289,7 +289,7 @@ def learning_items():
     item_type = request.args.get("type", "").strip().lower()
     status = request.args.get("status", "").strip().lower()
     search = re.sub(r"[^\w\s'-]", " ", request.args.get("q", "").strip(), flags=re.UNICODE)[:80].strip()
-    query = db.table("learning_items").select("*", count="exact").order("updated_at", desc=True)
+    query = db.table("learning_items").select("*").order("updated_at", desc=True)
     if item_type:
         if item_type not in LEARNING_TYPES:
             return jsonify(error="Неизвестный тип материала"), 400
@@ -317,7 +317,16 @@ def learning_items():
         query = query.or_(f"title.ilike.{pattern},body.ilike.{pattern},translation.ilike.{pattern},category.ilike.{pattern},topic.ilike.{pattern}")
     start = (page - 1) * per_page
     result = query.range(start, start + per_page - 1).execute()
-    total = result.count or 0
+    # простой подсчёт общего количества (без count=)
+    total_query = db.table("learning_items").select("id")
+    if item_type: total_query = total_query.eq("item_type", item_type)
+    if status: total_query = total_query.eq("status", status)
+    if level: total_query = total_query.eq("level", level)
+    if category: total_query = total_query.eq("category", category)
+    if course_id: 
+        try: total_query = total_query.eq("course_id", int(course_id))
+        except: pass
+    total = len(total_query.execute().data or [])
     return jsonify(data=result.data or [], total=total, page=page, per_page=per_page,
                    pages=max(1, (total + per_page - 1) // per_page))
 

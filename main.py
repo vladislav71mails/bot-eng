@@ -448,6 +448,14 @@ async def tg_new_learning_menu(cb: CallbackQuery):
             [InlineKeyboardButton(text="↩️ Меню",callback_data="learn:menu")],
         ])
         await cb.message.answer(f"Уведомления сейчас {'включены' if enabled else 'выключены'}. Часовой пояс: {db.get_user_study_timezone(user['id'])}.",reply_markup=kb); return
+    elif action.startswith("reminder:time:"):
+        t = action.split(":", 2)[2]  # 08:00, 12:00 и т.д.
+        try:
+            db.set_study_reminder(user["id"], True, t, "Europe/Moscow")
+            await cb.message.answer(f"🔔 Напоминания включены ежедневно в {t} (Москва).")
+        except Exception as exc:
+            await cb.message.answer(f"Ошибка: {exc}")
+        return
     elif action=="reminder:on":
         db.set_study_reminder(user["id"],True,"19:00",db.get_user_study_timezone(user["id"]))
         await cb.message.answer("🔔 Ежедневные напоминания включены на 19:00."); return

@@ -131,7 +131,7 @@ def link_tg_by_code(tg_user_id: int, code: str) -> tuple[bool, str]:
         target_update.update({
             "study_reminder_enabled": True,
             "study_reminder_time": temp_tg_user.get("study_reminder_time") or "19:00",
-            "study_reminder_timezone": temp_tg_user.get("study_reminder_timezone") or "Europe/Berlin",
+            "study_reminder_timezone": temp_tg_user.get("study_reminder_timezone") or "Europe/Moscow",
             "last_reminder_date": temp_tg_user.get("last_reminder_date"),
         })
     supabase.table("users").update(target_update).eq("id", target_user["id"]).execute()
@@ -201,10 +201,10 @@ def get_user_study_timezone(user_id: str) -> str:
         supabase.table("users").select("study_reminder_timezone")
         .eq("id", user_id).limit(1).execute().data or []
     )
-    return str(rows[0].get("study_reminder_timezone") or "Europe/Berlin") if rows else "Europe/Berlin"
+    return str(rows[0].get("study_reminder_timezone") or "Europe/Moscow") if rows else "Europe/Moscow"
 
 
-def get_recently_studied_item_ids(user_id: str, period: str, timezone_name: str = "Europe/Berlin") -> list[int]:
+def get_recently_studied_item_ids(user_id: str, period: str, timezone_name: str = "Europe/Moscow") -> list[int]:
     """Return catalogue item IDs answered by this learner in the selected exam window."""
     from zoneinfo import ZoneInfo
     if period not in {"today", "week", "two_weeks"}:
@@ -212,7 +212,7 @@ def get_recently_studied_item_ids(user_id: str, period: str, timezone_name: str 
     try:
         zone = ZoneInfo(timezone_name)
     except Exception:
-        zone = ZoneInfo("Europe/Berlin")
+        zone = ZoneInfo("Europe/Moscow")
     now = datetime.now(zone)
     if period == "today":
         start = now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -573,7 +573,7 @@ def refresh_user_skill_level(user_id: str, skill: str, window: int = 20) -> dict
         int(current.get("sample_count") or 0) + len(new_events),
     )
 
-def set_study_reminder(user_id: str, enabled: bool, reminder_time: str = "19:00", timezone_name: str = "Europe/Berlin") -> dict:
+def set_study_reminder(user_id: str, enabled: bool, reminder_time: str = "19:00", timezone_name: str = "Europe/Moscow") -> dict:
     """Save a user's daily reminder preference."""
     payload = {"study_reminder_enabled": enabled}
     if enabled:
@@ -581,7 +581,7 @@ def set_study_reminder(user_id: str, enabled: bool, reminder_time: str = "19:00"
         try:
             ZoneInfo(timezone_name)
         except (ZoneInfoNotFoundError, ValueError):
-            raise ValueError("Неизвестный часовой пояс. Например: Europe/Berlin")
+            raise ValueError("Неизвестный часовой пояс. Например: Europe/Moscow")
         if len(reminder_time) != 5 or reminder_time[2] != ":":
             raise ValueError("Время должно быть в формате ЧЧ:ММ")
         try:

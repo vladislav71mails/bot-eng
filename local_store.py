@@ -171,8 +171,13 @@ class Query:
         self.payload = None
         self.conflict = None
         self.not_ = _Not(self)
+        self.count_mode = None
 
-    def select(self, columns="*"): self.columns=columns; self.action="select"; return self
+    def select(self, columns="*", count=None): 
+        self.columns=columns
+        self.action="select"
+        self.count_mode = count  # игнорируем, но не падаем
+        return self
     def insert(self, values): self.action="insert"; self.payload=values; return self
     def update(self, values): self.action="update"; self.payload=values; return self
     def upsert(self, values, on_conflict=None): self.action="upsert"; self.payload=values; self.conflict=on_conflict; return self
