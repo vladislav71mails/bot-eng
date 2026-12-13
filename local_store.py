@@ -89,7 +89,7 @@ TABLES = {
         started_at TEXT, completed_at TEXT
     """,
     "user_settings": """
-        user_id TEXT PRIMARY KEY, timezone TEXT NOT NULL DEFAULT 'Europe/Berlin',
+        user_id TEXT PRIMARY KEY, timezone TEXT NOT NULL DEFAULT 'Europe/Moscow',
         notifications_enabled INTEGER NOT NULL DEFAULT 0, notification_time TEXT DEFAULT '19:00',
         preferences TEXT NOT NULL DEFAULT '{}', updated_at TEXT
     """,
