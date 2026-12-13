@@ -6,6 +6,7 @@ __pycache__/
 .venv/
 audio_cache/
 ai_settings.json
+media/clips/
 
 # Local-first learning database and SQLite sidecar files
 data/*.db

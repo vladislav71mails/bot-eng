@@ -38,13 +38,57 @@ def level_index(level: str) -> int:
         return 0
 
 
+def _progress_row(progress_by_id: dict, item: dict) -> dict:
+    try:
+        return dict(progress_by_id.get(int(item.get("id")), {}) or {})
+    except (TypeError, ValueError):
+        return {}
+
+
+def _in_mistakes_pool(progress: dict) -> bool:
+    value = progress.get("in_mistakes_pool") if isinstance(progress, dict) else None
+    if isinstance(value, str):
+        return value.strip().casefold() in {"1", "true", "yes"}
+    return bool(value)
+
+
+def _parsed_review_time(value):
+    """Aware datetime of next_review, or None when it is missing or unparseable.
+
+    A trailing Z is UTC. A naive timestamp is treated as UTC, matching the due queue.
+    """
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _progress_is_due(progress: dict, now=None) -> bool:
+    """True when next_review is present and has already arrived."""
+    parsed = _parsed_review_time(progress.get("next_review") if isinstance(progress, dict) else None)
+    if parsed is None:
+        return False
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    return parsed <= current
+
+
 def select_items(items: list[dict], skill_levels: list[dict] | dict | None = None,
                  progress: list[dict] | None = None, limit: int = 10,
-                 session_type: str = "mixed", rng=None) -> list[dict]:
+                 session_type: str = "mixed", rng=None, now=None) -> list[dict]:
     """Choose published items fairly across skills, prioritising due/recently weak items.
 
     Content is never generated here: every returned item must come from the supplied
     published catalogue. Mixed sessions reserve slots across available skills first.
+    "due" keeps only items whose next_review has arrived. "mistakes" keeps only the
+    mistakes pool. Both ignore the adaptive level window, because a saved review
+    stays eligible. "exam" covers the published catalogue regardless of level.
     """
     rng = rng or random
     limit = max(1, min(int(limit), 50))
@@ -60,6 +104,11 @@ def select_items(items: list[dict], skill_levels: list[dict] | dict | None = Non
         # Exams intentionally cover the complete published catalogue, regardless of adaptive level.
         rng.shuffle(published)
         return published[:limit]
+
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    review_only = session_type in {"due", "mistakes"}
 
     # New learners may have no saved skill estimate yet. In that case, begin
     # at the lowest level actually available for each skill instead of assuming
@@ -77,34 +126,30 @@ def select_items(items: list[dict], skill_levels: list[dict] | dict | None = Non
         if item.get("status") != "published":
             continue
         skill = skill_for_item(item)
-        target = levels.get(skill, {})
-        saved_level = target.get("cefr_level") if isinstance(target, dict) else None
-        target_level = str(saved_level or lowest_available.get(skill) or "A1").upper()
-        item_level = str(item.get("level") or "A1").upper()
-        # Keep items at the current level and one adjacent level on either side.
-        if abs(level_index(item_level) - level_index(target_level)) > 1:
+        p = _progress_row(progress_by_id, item)
+        if session_type == "due" and not _progress_is_due(p, current):
             continue
+        if session_type == "mistakes" and not _in_mistakes_pool(p):
+            continue
+        if not review_only:
+            target = levels.get(skill, {})
+            saved_level = target.get("cefr_level") if isinstance(target, dict) else None
+            target_level = str(saved_level or lowest_available.get(skill) or "A1").upper()
+            item_level = str(item.get("level") or "A1").upper()
+            # Keep items at the current level and one adjacent level on either side.
+            if abs(level_index(item_level) - level_index(target_level)) > 1:
+                continue
         row = dict(item)
         row["_skill"] = skill
-        p = progress_by_id.get(int(item["id"]), {})
         row["_progress"] = p
         pools[skill].append(row)
 
     def rank(row):
         p = row["_progress"]
-        due = p.get("next_review")
-        mistakes = bool(p.get("in_mistakes_pool"))
+        mistakes = _in_mistakes_pool(p)
         mastery = int(p.get("mastery_score") or 0)
         attempts = int(p.get("total_attempts") or 0)
-        is_due = False
-        if due:
-            try:
-                parsed = datetime.fromisoformat(str(due).replace("Z", "+00:00"))
-                if parsed.tzinfo is None:
-                    parsed = parsed.replace(tzinfo=timezone.utc)
-                is_due = parsed <= datetime.now(timezone.utc)
-            except (TypeError, ValueError):
-                is_due = False
+        is_due = _progress_is_due(p, current)
         # Prioritise mistake-pool and genuinely due items, then weak/untouched items.
         return (0 if mistakes else 1, 0 if is_due else 1, mastery, attempts, rng.random())
 
