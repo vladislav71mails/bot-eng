@@ -31,7 +31,7 @@ TABLES = {
         link_code TEXT, link_code_expires_at TEXT,
         study_reminder_enabled INTEGER NOT NULL DEFAULT 0,
         study_reminder_time TEXT DEFAULT '19:00',
-        study_reminder_timezone TEXT DEFAULT 'Europe/Berlin',
+        study_reminder_timezone TEXT DEFAULT 'Europe/Moscow',
         last_reminder_date TEXT, created_at TEXT
     """,
     "learning_categories": """
