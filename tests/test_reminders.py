@@ -11,7 +11,7 @@ import db
 
 class ReminderTimezoneTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.original = local_store.DB_PATH
         local_store.DB_PATH = Path(self.temp.name) / "learning.db"
         local_store.init_db()
@@ -53,14 +53,14 @@ class ReminderTimezoneTests(unittest.TestCase):
         }).execute().data[0]
         with local_store._session() as con:
             con.execute("DELETE FROM schema_meta WHERE key='reminder_default_moscow'")
-        local_store.init_db()
+        local_store.init_db(force=True)
         saved = local_store.supabase.table("users").select("*").eq("id", user["id"]).execute().data[0]
         self.assertEqual(saved["study_reminder_timezone"], "Europe/Moscow")
 
         local_store.supabase.table("users").update({
             "study_reminder_timezone": "Europe/Berlin"
         }).eq("id", user["id"]).execute()
-        local_store.init_db()
+        local_store.init_db(force=True)
         kept = local_store.supabase.table("users").select("*").eq("id", user["id"]).execute().data[0]
         self.assertEqual(kept["study_reminder_timezone"], "Europe/Berlin")
 
@@ -337,6 +337,42 @@ class ReminderTimezoneTests(unittest.TestCase):
             asyncio.run(main._send_study_reminders())
         self.assertEqual(catalogue.call_count, 0)
         self.assertEqual(send.await_count, 0)
+
+    def test_get_or_create_user_is_idempotent(self):
+        first = db.get_or_create_user("tg", 9101)
+        second = db.get_or_create_user("tg", 9101)
+        self.assertEqual(first["id"], second["id"])
+        vk_first = db.get_or_create_user("vk", "chat-9101")
+        vk_second = db.get_or_create_user("vk", "chat-9101")
+        self.assertEqual(vk_first["id"], vk_second["id"])
+
+
+class TelegramStartupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_telegram_stays_alive_when_set_my_commands_fails(self):
+        import os
+        import main
+
+        async def stop_after_start(*_args, **_kwargs):
+            raise asyncio.CancelledError()
+
+        with patch.dict(os.environ, {"TG_BOT_TOKEN": "test-token"}), \
+                patch.object(main.tg_bot, "set_my_commands", new=AsyncMock(side_effect=ConnectionError("offline"))), \
+                patch.object(main.dp, "start_polling", new=AsyncMock(side_effect=stop_after_start)) as polling:
+            with self.assertRaises(asyncio.CancelledError):
+                await main._run_telegram()
+        polling.assert_awaited()
+
+    async def test_telegram_retries_after_polling_network_error(self):
+        import os
+        import main
+
+        with patch.dict(os.environ, {"TG_BOT_TOKEN": "test-token"}), \
+                patch.object(main.tg_bot, "set_my_commands", new=AsyncMock()), \
+                patch.object(main.dp, "start_polling", new=AsyncMock(side_effect=ConnectionError("Cannot connect to host api.telegram.org"))), \
+                patch.object(main.asyncio, "sleep", new=AsyncMock(side_effect=asyncio.CancelledError)) as slept:
+            with self.assertRaises(asyncio.CancelledError):
+                await main._run_telegram()
+        slept.assert_awaited()
 
 
 if __name__ == "__main__":

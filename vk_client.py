@@ -11,20 +11,23 @@ class VkWorkspaceBot:
         self.message_handler = None
         self.button_handler = None
         self._running = False
-        self._client = httpx.Client(timeout=70.0)
+        # Long-poll holds the connection for pollTime seconds; other calls stay short.
+        self._poll_client = httpx.Client(timeout=httpx.Timeout(connect=10.0, read=75.0, write=15.0, pool=10.0))
+        self._api_client = httpx.Client(timeout=httpx.Timeout(connect=10.0, read=20.0, write=15.0, pool=10.0))
 
-    def _get(self, method: str, params: dict | None = None) -> dict:
+    def _get(self, method: str, params: dict | None = None, *, long_poll: bool = False) -> dict:
         q = {"token": self.token}
         if params:
             q.update(params)
-        resp = self._client.get(f"{self.base_url}/{method}", params=q)
+        client = self._poll_client if long_poll else self._api_client
+        resp = client.get(f"{self.base_url}/{method}", params=q)
         resp.raise_for_status()
         return resp.json()
 
     def _post(self, method: str, data: dict | None = None, files: dict | None = None) -> dict:
         params = {"token": self.token}
         # For non-file POST use data as form; API accepts both
-        resp = self._client.post(
+        resp = self._api_client.post(
             f"{self.base_url}/{method}",
             params=params,
             data=data,
@@ -80,15 +83,21 @@ class VkWorkspaceBot:
 
     def start_polling(self):
         self._running = True
-        print(f"[VK] Long-polling: {self.base_url}/events/get")
+        print(f"[VK] Long-polling: {self.base_url}/events/get", flush=True)
+        backoff = 1
         while self._running:
             try:
-                data = self._get("events/get", {"lastEventId": self.last_event_id, "pollTime": 30})
+                data = self._get(
+                    "events/get",
+                    {"lastEventId": self.last_event_id, "pollTime": 30},
+                    long_poll=True,
+                )
+                backoff = 1
                 events = data.get("events") or data.get("event") or []
                 if isinstance(events, dict):
                     events = [events]
                 if events:
-                    print(f"[VK] received {len(events)} event(s)")
+                    print(f"[VK] received {len(events)} event(s)", flush=True)
                 for ev in events:
                     ev_id = ev.get("eventId") or ev.get("id") or 0
                     try:
@@ -116,7 +125,7 @@ class VkWorkspaceBot:
                             try:
                                 self.message_handler(self, str(chat_id), text)
                             except Exception as e:
-                                print(f"[VK] message_handler error: {e}")
+                                print(f"[VK] message_handler error: {e}", flush=True)
 
                     elif ev_type in ("callbackquery", "callback_query", "callback") and self.button_handler:
                         msg = payload.get("message") or {}
@@ -143,7 +152,12 @@ class VkWorkspaceBot:
                             try:
                                 self.button_handler(self, str(chat_id), cb_data, str(query_id))
                             except Exception as e:
-                                print(f"[VK] button_handler error: {e}")
+                                print(f"[VK] button_handler error: {e}", flush=True)
+            except httpx.TimeoutException:
+                # Empty long-poll: the server held the socket and nothing arrived.
+                backoff = 1
+                continue
             except Exception as e:
-                print(f"[VK Polling] Ошибка: {e}")
-                time.sleep(3)
+                print(f"[VK Polling] Ошибка: {e}", flush=True)
+                time.sleep(backoff)
+                backoff = min(backoff * 2, 30)

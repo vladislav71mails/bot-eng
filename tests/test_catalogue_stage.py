@@ -223,6 +223,33 @@ class CatalogueStageTests(unittest.TestCase):
         self.assertEqual(session["exam_wrong_item_ids"], [5])
         self.assertEqual(record.call_count, 1)
 
+    def test_vk_start_and_menu_commands_ignore_bot_suffix(self):
+        self.assertEqual(main._vk_command_name("/start"), "start")
+        self.assertEqual(main._vk_command_name("/START"), "start")
+        self.assertEqual(main._vk_command_name("/start@eng_bot"), "start")
+        self.assertEqual(main._vk_command_name("start"), "start")
+        self.assertEqual(main._vk_command_name("старт"), "старт")
+        self.assertEqual(main._vk_command_name("/menu"), "menu")
+        self.assertEqual(main._vk_command_name("/menu@eng_bot"), "menu")
+        self.assertEqual(main._vk_command_name("меню"), "меню")
+        self.assertEqual(main._vk_command_name("/link 4829"), "link")
+        self.assertEqual(main._vk_command_name("/review@bot"), "review")
+
+    @patch("main.db.start_persistent_learning_session", return_value={"id": 1})
+    @patch("main.db.get_user_item_progress", return_value=[])
+    @patch("main.db.get_user_skill_levels", return_value=[])
+    @patch("main.db.get_all_published_learning_items")
+    def test_session_loads_catalogue_once(self, get_all, *_rest):
+        published = [
+            {"id": 1, "status": "published", "item_type": "word", "title": "a", "translation": "а", "level": "A1"},
+            {"id": 2, "status": "published", "item_type": "word", "title": "b", "translation": "б", "level": "A1"},
+        ]
+        get_all.return_value = published
+        session = main._new_catalogue_session("u1", "tg", "word", "word")
+        self.assertEqual(get_all.call_count, 1)
+        self.assertIs(session["catalogue"], published)
+        self.assertGreaterEqual(len(session["queue"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

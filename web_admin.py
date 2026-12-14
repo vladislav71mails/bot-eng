@@ -13,7 +13,16 @@ from datetime import datetime, timezone, timedelta
 
 from dotenv import load_dotenv
 from flask import Flask, jsonify, request, send_file, session, render_template
-from local_store import supabase as db, start_sync_worker
+from local_store import (
+    supabase as db,
+    start_sync_worker,
+    sync_status,
+    sync_once,
+    set_sync_settings,
+    enqueue_snapshot,
+    retry_failed_sync,
+)
+import db as learning_db
 
 load_dotenv()
 app = Flask(__name__)
@@ -127,6 +136,70 @@ def update_ai_settings():
         app.logger.exception('Could not save AI settings')
         return jsonify(error='Не удалось сохранить локальные настройки AI'), 500
     return jsonify(saved)
+
+
+@app.get("/api/sync/status")
+@auth
+def admin_sync_status():
+    return jsonify(sync_status())
+
+
+@app.post("/api/sync/settings")
+@auth
+def admin_sync_settings():
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    raw = request.get_json(silent=True) or {}
+    enabled = raw.get("enabled")
+    interval = raw.get("interval")
+    try:
+        saved = set_sync_settings(
+            enabled=None if enabled is None else bool(enabled),
+            interval=None if interval in (None, "") else interval,
+        )
+    except (TypeError, ValueError) as exc:
+        return jsonify(error=str(exc)), 400
+    return jsonify(saved)
+
+
+@app.post("/api/sync/run")
+@auth
+def admin_sync_run():
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    try:
+        batch = int((request.get_json(silent=True) or {}).get("batch_size") or 50)
+    except (TypeError, ValueError):
+        batch = 50
+    try:
+        return jsonify(sync_once(batch))
+    except Exception:
+        app.logger.exception("Manual Supabase sync failed")
+        return jsonify(error="Не удалось выполнить синхронизацию"), 503
+
+
+@app.post("/api/sync/enqueue")
+@auth
+def admin_sync_enqueue():
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    raw = request.get_json(silent=True) or {}
+    tables = raw.get("tables")
+    if tables is not None and not isinstance(tables, list):
+        return jsonify(error="tables должен быть списком"), 400
+    try:
+        return jsonify(enqueue_snapshot(tables))
+    except Exception:
+        app.logger.exception("Could not enqueue snapshot")
+        return jsonify(error="Не удалось поставить строки в очередь"), 503
+
+
+@app.post("/api/sync/retry")
+@auth
+def admin_sync_retry():
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    return jsonify(retry_failed_sync())
 
 
 CLIPS_DIR = Path(__file__).resolve().parent / "media" / "clips"
@@ -839,6 +912,7 @@ def dashboard_summary():
             kind = item.get("item_type", "unknown")
             counts["by_type"][kind] = counts["by_type"].get(kind, 0) + 1
         counts["published_courses"] = sum(1 for c in courses if c.get("status") == "published")
+        counts["users"] = learning_db.users_overview().get("total", 0)
         counts["recent"] = db.table("learning_items").select(
             "id,title,item_type,level,status,updated_at"
         ).order("updated_at", desc=True).limit(8).execute().data or []
@@ -1173,6 +1247,117 @@ def update_learning_course(course_id):
     except Exception:
         app.logger.exception("Could not update learning course")
         return jsonify(error="Не удалось обновить курс"), 409
+
+
+_USER_ID = re.compile(r"^[0-9a-fA-F-]{8,64}$")
+
+
+def _clean_user_id(raw) -> str | None:
+    value = str(raw or "").strip()
+    if not value or not _USER_ID.fullmatch(value):
+        return None
+    return value
+
+
+@app.get("/api/users")
+@auth
+def admin_users():
+    error = ready()
+    if error:
+        return error
+    try:
+        page = max(1, int(request.args.get("page") or 1))
+        per_page = min(50, max(1, int(request.args.get("per_page") or 25)))
+    except (TypeError, ValueError):
+        return jsonify(error="Некорректная страница"), 400
+    try:
+        rows = learning_db.list_admin_users(
+            q=request.args.get("q") or "",
+            platform=request.args.get("platform") or "",
+            reminder=request.args.get("reminder") or "",
+        )
+        total = len(rows)
+        pages = max(1, (total + per_page - 1) // per_page)
+        page = min(page, pages)
+        start = (page - 1) * per_page
+        chunk = learning_db.attach_user_activity(rows[start:start + per_page])
+        return jsonify({
+            "data": chunk,
+            "page": page,
+            "pages": pages,
+            "total": total,
+            "summary": learning_db.users_overview(),
+        })
+    except Exception:
+        app.logger.exception("Could not list users")
+        return jsonify(error="Не удалось загрузить пользователей"), 503
+
+
+@app.get("/api/users/<user_id>")
+@auth
+def admin_user_detail(user_id):
+    error = ready()
+    if error:
+        return error
+    clean = _clean_user_id(user_id)
+    if not clean:
+        return jsonify(error="Некорректный пользователь"), 400
+    try:
+        payload = learning_db.get_admin_user(clean)
+    except Exception:
+        app.logger.exception("Could not load user %s", clean)
+        return jsonify(error="Не удалось загрузить профиль пользователя"), 503
+    if not payload:
+        return jsonify(error="Пользователь не найден"), 404
+    return jsonify(payload)
+
+
+@app.put("/api/users/<user_id>/settings")
+@auth
+def admin_user_settings(user_id):
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    clean = _clean_user_id(user_id)
+    if not clean:
+        return jsonify(error="Некорректный пользователь"), 400
+    raw = request.get_json(silent=True) or {}
+    enabled = bool(raw.get("study_reminder_enabled"))
+    when = str(raw.get("study_reminder_time") or "19:00").strip()
+    zone = str(raw.get("study_reminder_timezone") or learning_db.DEFAULT_STUDY_TIMEZONE).strip()
+    try:
+        saved = learning_db.update_admin_user_settings(clean, enabled, when, zone)
+    except KeyError:
+        return jsonify(error="Пользователь не найден"), 404
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    except Exception:
+        app.logger.exception("Could not update user settings %s", clean)
+        return jsonify(error="Не удалось сохранить настройки"), 503
+    return jsonify(saved)
+
+
+@app.delete("/api/users/<user_id>")
+@auth
+def admin_user_delete(user_id):
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    error = ready()
+    if error:
+        return error
+    clean = _clean_user_id(user_id)
+    if not clean:
+        return jsonify(error="Некорректный пользователь"), 400
+    try:
+        deleted = learning_db.delete_admin_user(clean)
+    except Exception:
+        app.logger.exception("Could not delete user %s", clean)
+        return jsonify(error="Не удалось удалить пользователя"), 503
+    if not deleted:
+        return jsonify(error="Пользователь не найден"), 404
+    return jsonify(ok=True, user_id=clean)
 
 
 if __name__ == "__main__":

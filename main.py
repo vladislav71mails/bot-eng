@@ -1,4 +1,5 @@
 import os
+import sys
 import json
 import random
 import asyncio
@@ -9,6 +10,13 @@ from pathlib import Path
 from html import escape as html_escape, unescape as html_unescape
 from datetime import datetime
 from dotenv import load_dotenv
+
+os.environ.setdefault("PYTHONUNBUFFERED", "1")
+try:
+    sys.stdout.reconfigure(line_buffering=True)
+    sys.stderr.reconfigure(line_buffering=True)
+except Exception:
+    pass
 
 # Telegram (aiogram 3)
 from aiogram import Bot as TgBot, Dispatcher, F
@@ -21,8 +29,10 @@ from aiogram.types import (
     KeyboardButton,
     BotCommand,
     FSInputFile,
+    ErrorEvent,
 )
 from aiogram.filters import Command
+from aiogram.client.session.aiohttp import AiohttpSession
 
 from vk_client import VkWorkspaceBot
 import db
@@ -34,12 +44,101 @@ load_dotenv()
 # Dispatcher создаётся до регистрации обработчиков.
 dp = Dispatcher()
 
-SESSIONS: dict[str, dict] = {}
-AI_TUTOR_SESSIONS: dict[str, list[dict]] = {}
+class LockedMap:
+    """Thread-safe mapping for Telegram asyncio and the VK polling thread."""
+
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._data: dict = {}
+
+    def get(self, key, default=None):
+        with self._lock:
+            return self._data.get(key, default)
+
+    def pop(self, key, default=None):
+        with self._lock:
+            return self._data.pop(key, default)
+
+    def __setitem__(self, key, value):
+        with self._lock:
+            self._data[key] = value
+
+    def __getitem__(self, key):
+        with self._lock:
+            return self._data[key]
+
+    def __contains__(self, key):
+        with self._lock:
+            return key in self._data
+
+    def __len__(self):
+        with self._lock:
+            return len(self._data)
+
+
+class TutorSessionMap(LockedMap):
+    """In-memory AI history with SQLite (+ Supabase outbox) persistence."""
+
+    def __init__(self):
+        super().__init__()
+        self._meta: dict = {}
+
+    def get(self, key, default=None):
+        with self._lock:
+            if key in self._data:
+                return self._data[key]
+        saved = db.get_ai_tutor_session(key)
+        if not saved:
+            return default
+        history = list(saved.get("history") or [])
+        with self._lock:
+            self._data[key] = history
+            self._meta.setdefault(key, {
+                "user_id": saved.get("user_id"),
+                "mode": saved.get("mode") or "free",
+                "dialogue_item_id": saved.get("dialogue_item_id"),
+            })
+        return history
+
+    def __setitem__(self, key, value):
+        history = list(value or [])
+        with self._lock:
+            self._data[key] = history
+            info = dict(self._meta.get(key) or {})
+        db.save_ai_tutor_session(
+            key,
+            history,
+            user_id=info.get("user_id"),
+            mode=info.get("mode") or "free",
+            dialogue_item_id=info.get("dialogue_item_id"),
+        )
+
+    def pop(self, key, default=None):
+        with self._lock:
+            value = self._data.pop(key, default)
+            self._meta.pop(key, None)
+        db.clear_ai_tutor_session(key)
+        return value
+
+    def remember(self, key, *, user_id=None, mode="free", dialogue_item_id=None):
+        with self._lock:
+            self._meta[key] = {
+                "user_id": user_id,
+                "mode": mode,
+                "dialogue_item_id": dialogue_item_id,
+            }
+
+    def meta(self, key) -> dict:
+        with self._lock:
+            return dict(self._meta.get(key) or {})
+
+
+SESSIONS = LockedMap()
+AI_TUTOR_SESSIONS = TutorSessionMap()
 
 
 # Unified catalogue is the primary learner experience.
-from lesson_engine import select_items, make_choices, skill_for_item, answer_is_correct as lesson_engine_answer_is_correct
+from lesson_engine import select_items, make_choices, skill_for_item, answer_is_correct as lesson_engine_answer_is_correct, BALANCED_SKILLS
 from learning_runtime import restore_session, filter_exam_items
 from local_store import start_sync_worker
 
@@ -166,18 +265,19 @@ def _select_catalogue_queue(items, user_id, mode):
     if not items:
         return []
     levels = db.get_user_skill_levels(user_id)
-    progress = db.get_user_item_progress(user_id, [int(x["id"]) for x in items])
+    if not levels:
+        preferred = db.get_preferred_level(user_id)
+        if preferred:
+            levels = [{"skill": skill, "cefr_level": preferred, "confidence": 40} for skill in BALANCED_SKILLS]
+    progress = db.get_user_item_progress(user_id)
     session_type = mode if mode in REVIEW_QUEUE_MODES else "mixed"
     limit = 20 if mode in {"mixed", *REVIEW_QUEUE_MODES} else 12
     return select_items(items, levels, progress, limit, session_type=session_type)
 
 
 def _new_catalogue_session(user_id, platform, mode, item_type=None, period="all", course_id=None):
-    items = db.get_all_published_learning_items()
-    if item_type:
-        items = [x for x in items if x.get("item_type") == item_type]
-    if course_id is not None:
-        items = [x for x in items if int(x.get("course_id") or 0) == int(course_id)]
+    catalogue = db.get_all_published_learning_items(item_type=item_type, course_id=course_id)
+    items = catalogue
     if mode == "exam":
         studied_ids = None
         if period != "all":
@@ -189,7 +289,7 @@ def _new_catalogue_session(user_id, platform, mode, item_type=None, period="all"
     if not items:
         return None
     session = {"user_id":user_id,"platform":platform,"mode":mode,"queue":items,
-               "catalogue":db.get_all_published_learning_items(),"seen_cards":set(),
+               "catalogue":catalogue,"seen_cards":set(),
                "total_answered":0,"cards_viewed":0,"correct_count":0,"exam_mistakes":0,"answer_options":[],
                "card_stage":0,"question_index":0,"current_expected_answer":"","answer_options_item_id":None,
                "answer_options_question_index":None,
@@ -206,13 +306,9 @@ def _new_catalogue_session(user_id, platform, mode, item_type=None, period="all"
 
 def _new_batch_items(session, exclude_ids=None):
     """Select the next published batch while preserving the current topic/course scope."""
-    items = db.get_all_published_learning_items()
     item_type = session.get("item_type")
     course_id = session.get("course_id")
-    if item_type:
-        items = [x for x in items if x.get("item_type") == item_type]
-    if course_id is not None:
-        items = [x for x in items if int(x.get("course_id") or 0) == int(course_id)]
+    items = db.get_all_published_learning_items(item_type=item_type, course_id=course_id)
     excluded = {int(x) for x in (exclude_ids or [])}
     items = [x for x in items if int(x["id"]) not in excluded]
     if not items:
@@ -643,7 +739,7 @@ def _render_study_word_card(session, item, content, title, text):
     if stage == 0:
         text += "\n\nВспомни перевод."
         if choices:
-            buttons += [(value[:55], f"catalogue:answer:{item['id']}:{index}") for index, value in enumerate(choices[:8])]
+            buttons += [(_choice_button_text(value), f"catalogue:answer:{item['id']}:{index}") for index, value in enumerate(choices[:8])]
         else:
             buttons.append(("👁 Проверить", f"catalogue:nextstage:{item['id']}"))
     else:
@@ -795,14 +891,18 @@ def _new_catalogue_render(session):
     choices = _stable_answer_choices(session, item, expected, raw_choices, is_exam=is_exam)
     question_index = _question_index(session, len(questions)) if questions else 0
     if kind in ("dialogue", "listening", "grammar"):
-        buttons = [(value[:55], f"catalogue:answer:{item['id']}:{question_index}:{i}") for i, value in enumerate(choices[:8])]
+        buttons = [(_choice_button_text(value), f"catalogue:answer:{item['id']}:{question_index}:{i}") for i, value in enumerate(choices[:8])]
+        if kind == "listening" and item.get("audio_url"):
+            buttons.insert(0, ("🔁 Повторить аудио", f"catalogue:replay-audio:{item['id']}"))
+        if kind == "dialogue":
+            buttons.insert(0, ("🔊 Озвучить диалог", f"catalogue:audio-dialogue:{item['id']}"))
         if not choices:
             if expected:
                 buttons.append(("✍️ Ответить сообщением", f"catalogue:write:{item['id']}:{question_index}"))
             else:
                 buttons.append(("Отметить как изученное ✓", f"catalogue:done:{item['id']}:{question_index}"))
     else:
-        buttons = [(value[:55], f"catalogue:answer:{item['id']}:{i}") for i, value in enumerate(choices[:8])]
+        buttons = [(_choice_button_text(value), f"catalogue:answer:{item['id']}:{i}") for i, value in enumerate(choices[:8])]
         if not is_exam and kind in ("word", "phrase"):
             buttons.insert(0, ("🔊 Прослушать произношение", f"catalogue:audio:{item['id']}"))
         if not choices:
@@ -812,6 +912,15 @@ def _new_catalogue_render(session):
                 buttons.append(("Отметить как изученное ✓", f"catalogue:done:{item['id']}"))
     buttons += [("⏸ Пауза", "catalogue:pause"), ("🏁 Завершить", "catalogue:finish"), ("↩️ Меню", "catalogue:menu")]
     return text, buttons
+
+def _choice_button_text(value) -> str:
+    """Keep the full option. Telegram buttons allow 64 bytes; only then trim by bytes."""
+    text = str(value or "").strip()
+    encoded = text.encode("utf-8")
+    if len(encoded) <= 64:
+        return text
+    return encoded[:64].decode("utf-8", errors="ignore").rstrip()
+
 
 def _new_plain_text(text):
     """Convert generated HTML-style formatting into consistent plain text for both chat platforms."""
@@ -903,19 +1012,19 @@ async def _new_tg_show(chat_id,user_id,key):
         ]
         sent=await tg_bot.send_message(chat_id,text,reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
         session["last_msg_id"]=sent.message_id
-        _new_catalogue_snapshot(session,"active")
+        await asyncio.to_thread(_new_catalogue_snapshot, session, "active")
         return
     if session and not session["queue"] and session.get("mode") == "exam":
-        _new_catalogue_snapshot(session,"completed")
-        attempt=db.complete_exam_attempt(session["session_id"],session.get("correct_count",0),session.get("exam_mistakes",0))
+        await asyncio.to_thread(_new_catalogue_snapshot, session, "completed")
+        attempt=await asyncio.to_thread(db.complete_exam_attempt, session["session_id"], session.get("correct_count",0), session.get("exam_mistakes",0))
         if attempt and session.get("exam_wrong_item_ids") and _new_prepare_exam_retry(session):
             await tg_bot.send_message(chat_id, "Экзамен пройден, но ошибки остались. Вернул эти слова на повторение." if attempt.get("passed") else "Экзамен не пройден. Ошибочные слова вернул в обучение — повторим их карточками.")
             await _new_tg_show(chat_id,user_id,key)
             return
     if not session or not session["queue"]:
-        if session: _new_catalogue_snapshot(session,"completed")
+        if session: await asyncio.to_thread(_new_catalogue_snapshot, session, "completed")
         SESSIONS.pop(key,None)
-        text,kb=tg_main_menu(db.get_or_create_user("tg",user_id))
+        text,kb=tg_main_menu(await asyncio.to_thread(db.get_or_create_user, "tg", user_id))
         summary = f"Результат: {session['correct_count']} верно из {session['total_answered']}. Ошибок: {session['exam_mistakes']}.\n\n" if session and session.get("mode") == "exam" else ""
         await tg_bot.send_message(chat_id,"🎉 Занятие завершено!\n"+summary+text,reply_markup=kb,parse_mode="HTML")
         return
@@ -931,14 +1040,13 @@ async def _new_tg_show(chat_id,user_id,key):
     session["last_audio_msg_ids"] = []
     session["last_audio_msg_id"] = None
     text,buttons=_new_catalogue_render(session)
-    text=_new_plain_text(text)
     kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t,callback_data=c)] for t,c in buttons])
     await asyncio.to_thread(_new_catalogue_snapshot, session)
     previous_card_id = session.get("last_msg_id")
     card_ready = False
     if previous_card_id:
         try:
-            await tg_bot.edit_message_text(text=text, chat_id=chat_id, message_id=previous_card_id, reply_markup=kb)
+            await tg_bot.edit_message_text(text=text, chat_id=chat_id, message_id=previous_card_id, reply_markup=kb, parse_mode="HTML")
             card_ready = True
         except Exception as exc:
             if "message is not modified" in str(exc).lower():
@@ -950,7 +1058,7 @@ async def _new_tg_show(chat_id,user_id,key):
                 except Exception:
                     pass
     if not card_ready:
-        sent = await tg_bot.send_message(chat_id,text,reply_markup=kb)
+        sent = await tg_bot.send_message(chat_id,text,reply_markup=kb,parse_mode="HTML")
         session["last_msg_id"] = sent.message_id
     await _tg_send_listening_clip(chat_id, session)
 
@@ -994,7 +1102,7 @@ def _new_vk_show(chat_id,key):
 
 @dp.callback_query(F.data.startswith("learn:"))
 async def tg_new_learning_menu(cb: CallbackQuery):
-    action=cb.data.split(":",1)[1]; user=db.get_or_create_user("tg",cb.from_user.id); key=f"tg:{cb.from_user.id}"
+    action=cb.data.split(":",1)[1]; user=await asyncio.to_thread(db.get_or_create_user, "tg", cb.from_user.id); key=f"tg:{cb.from_user.id}"
     await cb.answer()
     if action=="courses":
         courses=db.get_published_learning_courses()
@@ -1008,10 +1116,10 @@ async def tg_new_learning_menu(cb: CallbackQuery):
     if action=="menu":
         text,kb=tg_main_menu(user); await cb.message.answer(text,reply_markup=kb,parse_mode="HTML"); return
     if action=="resume":
-        session=_new_catalogue_resume(user["id"],"tg")
+        session=await asyncio.to_thread(_new_catalogue_resume, user["id"], "tg")
         if not session: await cb.message.answer("Нет сохранённого занятия для продолжения."); return
     elif action=="stats":
-        levels=db.get_user_skill_levels(user["id"]); stats=db.get_learning_statistics(user["id"])
+        levels=await asyncio.to_thread(db.get_user_skill_levels, user["id"]); stats=await asyncio.to_thread(db.get_learning_statistics, user["id"])
         await cb.message.answer(_format_learning_stats(stats, levels, html=True), parse_mode="HTML"); return
     elif action=="talk":
         if ai_tutor.get_settings()["enabled"]: AI_TUTOR_SESSIONS[key]=[]; await cb.message.answer("🗣 Диалог начат. Пиши по-английски; /stop_talk — выход.")
@@ -1026,19 +1134,19 @@ async def tg_new_learning_menu(cb: CallbackQuery):
         if already:
             return
         try:
-            db.set_study_reminder(user["id"], True, chosen, db.DEFAULT_STUDY_TIMEZONE)
+            await asyncio.to_thread(db.set_study_reminder, user["id"], True, chosen, db.DEFAULT_STUDY_TIMEZONE)
         except Exception as exc:
             await cb.message.answer(f"Ошибка: {exc}")
             return
-        user = db.get_or_create_user("tg", cb.from_user.id)
+        user = await asyncio.to_thread(db.get_or_create_user, "tg", cb.from_user.id)
         text, kb = tg_reminder_view(user)
         await _tg_edit_or_send(cb.message, text, kb)
         return
     elif action=="reminder:off":
         if not user.get("study_reminder_enabled"):
             return
-        db.set_study_reminder(user["id"], False)
-        user = db.get_or_create_user("tg", cb.from_user.id)
+        await asyncio.to_thread(db.set_study_reminder, user["id"], False)
+        user = await asyncio.to_thread(db.get_or_create_user, "tg", cb.from_user.id)
         text, kb = tg_reminder_view(user)
         await _tg_edit_or_send(cb.message, text, kb)
         return
@@ -1049,7 +1157,7 @@ async def tg_new_learning_menu(cb: CallbackQuery):
         mode="exam" if action.startswith("exam:") else ("mixed" if course_id is not None else action)
         period=action.split(":",1)[1] if action.startswith("exam:") else "all"
         item_type=None if mode in ("mixed","exam", *REVIEW_QUEUE_MODES) or course_id is not None else mode
-        try: session=_new_catalogue_session(user["id"],"tg",mode,item_type,period,course_id)
+        try: session=await asyncio.to_thread(_new_catalogue_session,user["id"],"tg",mode,item_type,period,course_id)
         except Exception as exc: await cb.message.answer(f"Ошибка каталога: {exc}. Примени миграции каталога и прогресса."); return
         if not session:
             if mode in REVIEW_QUEUE_MODES:
@@ -1067,20 +1175,20 @@ async def tg_new_catalogue_action(cb: CallbackQuery):
     if not session: await cb.answer("Нет активного занятия"); return
     parts=cb.data.split(":"); action=parts[1]
     if action=="pause":
-        _new_catalogue_snapshot(session,"paused"); SESSIONS.pop(key,None)
+        await asyncio.to_thread(_new_catalogue_snapshot, session, "paused"); SESSIONS.pop(key,None)
         await cb.answer("На паузе")
         await cb.message.answer("⏸ Занятие поставлено на паузу.\nПрогресс сохранён. Продолжить можно кнопкой «▶️ Продолжить занятие» в главном меню.")
         return
     if action=="finish":
-        _new_catalogue_snapshot(session,"completed"); SESSIONS.pop(key,None)
+        await asyncio.to_thread(_new_catalogue_snapshot, session, "completed"); SESSIONS.pop(key,None)
         await cb.answer("Завершено")
-        text, kb = tg_main_menu(db.get_or_create_user("tg", cb.from_user.id))
+        text, kb = tg_main_menu(await asyncio.to_thread(db.get_or_create_user, "tg", cb.from_user.id))
         await cb.message.answer("🏁 Занятие завершено (прогресс зафиксирован).\n\n" + text, reply_markup=kb, parse_mode="HTML")
         return
     if action=="menu":
-        _new_catalogue_snapshot(session,"abandoned"); SESSIONS.pop(key,None)
+        await asyncio.to_thread(_new_catalogue_snapshot, session, "abandoned"); SESSIONS.pop(key,None)
         await cb.answer("В меню")
-        text, kb = tg_main_menu(db.get_or_create_user("tg", cb.from_user.id))
+        text, kb = tg_main_menu(await asyncio.to_thread(db.get_or_create_user, "tg", cb.from_user.id))
         await cb.message.answer("↩️ Возврат в меню (текущее занятие прервано).\n\n" + text, reply_markup=kb, parse_mode="HTML")
         return
     if action in ("repeatbatch", "addbatch", "batchexam"):
@@ -1104,7 +1212,7 @@ async def tg_new_catalogue_action(cb: CallbackQuery):
         else:
             if not _new_begin_batch_exam(session):
                 await cb.answer("Не удалось подготовить экзамен по этой пачке",show_alert=True); return
-        _new_catalogue_snapshot(session,"active")
+        await asyncio.to_thread(_new_catalogue_snapshot, session, "active")
         await cb.answer("Готово")
         await _new_tg_show(cb.message.chat.id,cb.from_user.id,key)
         return
@@ -1117,10 +1225,34 @@ async def tg_new_catalogue_action(cb: CallbackQuery):
         elif action == "repeatcard":
             session["card_stage"] = 0
         else:
-            _complete_recall_card(session)
-        _new_catalogue_snapshot(session)
+            await asyncio.to_thread(_complete_recall_card, session)
+        await asyncio.to_thread(_new_catalogue_snapshot, session)
         await cb.answer()
         await _new_tg_show(cb.message.chat.id, cb.from_user.id, key)
+        return
+    if action == "replay-audio":
+        item=session["queue"][0]
+        if item.get("item_type") != "listening" or int(parts[2]) != int(item["id"]):
+            await cb.answer("Аудио недоступно", show_alert=True); return
+        await cb.answer("Повторяю запись…")
+        await _tg_send_listening_clip(cb.message.chat.id, session)
+        return
+    if action == "audio-dialogue":
+        item=session["queue"][0]
+        if item.get("item_type") != "dialogue" or int(parts[2]) != int(item["id"]):
+            await cb.answer("Озвучка недоступна", show_alert=True); return
+        speech = _dialogue_speech(item)
+        if not speech:
+            await cb.answer("В диалоге нет реплик", show_alert=True); return
+        await cb.answer("Готовлю озвучку…")
+        try:
+            audio_path = await asyncio.to_thread(tts.get_audio_path, speech, int(item["id"]))
+            voice_msg = await tg_bot.send_voice(cb.message.chat.id, FSInputFile(audio_path))
+            session.setdefault("last_audio_msg_ids", []).append(voice_msg.message_id)
+            session["last_audio_msg_id"] = voice_msg.message_id
+        except Exception as exc:
+            print(f"[TTS] Telegram dialogue audio failed: {exc}")
+            await cb.message.answer("Не удалось озвучить диалог. Попробуй позже.")
         return
     if action in ("audio", "audio-word", "audio-example"):
         item=session["queue"][0]
@@ -1151,12 +1283,12 @@ async def tg_new_catalogue_action(cb: CallbackQuery):
         await cb.message.answer("Напиши перевод по-русски одним сообщением." if item.get("item_type") in ("word","phrase") else "Напиши правильный ответ одним сообщением.")
         return
     try:
-        result = _catalogue_answer_action(session, action, parts)
+        result = await asyncio.to_thread(lambda: _catalogue_answer_action(session, action, parts))
     except (IndexError, ValueError):
         await cb.answer("Ответ устарел"); return
     if result["status"] == "unknown":
         await cb.answer("Неизвестное действие"); return
-    _new_catalogue_snapshot(session)
+    await asyncio.to_thread(_new_catalogue_snapshot, session)
     if result["status"] == "recall":
         if result["correct"]:
             await cb.answer("Верно")
@@ -1181,7 +1313,21 @@ async def tg_new_catalogue_action(cb: CallbackQuery):
 # ==========================================
 # 1. TELEGRAM HANDLERS (AIOGRAM 3)
 # ==========================================
-tg_bot = TgBot(token=os.getenv("TG_BOT_TOKEN"))
+def _telegram_session() -> AiohttpSession:
+    proxy = (
+        os.getenv("TELEGRAM_PROXY")
+        or os.getenv("HTTPS_PROXY")
+        or os.getenv("HTTP_PROXY")
+        or ""
+    ).strip() or None
+    kwargs = {"timeout": 60.0}
+    if proxy:
+        kwargs["proxy"] = proxy
+        print("[TG] Using proxy for api.telegram.org", flush=True)
+    return AiohttpSession(**kwargs)
+
+
+tg_bot = TgBot(token=os.getenv("TG_BOT_TOKEN"), session=_telegram_session())
 
 
 def tg_launch_keyboard() -> ReplyKeyboardMarkup:
@@ -1241,8 +1387,11 @@ async def _tg_edit_or_send(message: Message, text: str, keyboard: InlineKeyboard
 
 async def _tg_begin(message: Message, user: dict, mode: str, item_type: str | None):
     key = f"tg:{message.from_user.id}"
+    if AI_TUTOR_SESSIONS.get(key) is not None:
+        AI_TUTOR_SESSIONS.pop(key, None)
+        await message.answer("Разговорную практику поставил на паузу, чтобы начать карточки. /talk — вернуться к диалогу.")
     try:
-        session = _new_catalogue_session(user["id"], "tg", mode, item_type)
+        session = await asyncio.to_thread(_new_catalogue_session, user["id"], "tg", mode, item_type)
     except Exception as exc:
         await message.answer(f"Ошибка каталога: {exc}. Примени миграции каталога и прогресса.")
         return
@@ -1257,12 +1406,43 @@ async def _tg_begin(message: Message, user: dict, mode: str, item_type: str | No
     await _new_tg_show(message.chat.id, message.from_user.id, key)
 
 
+def _dialogue_speech(item) -> str:
+    content = item.get("content") if isinstance(item.get("content"), dict) else {}
+    lines = content.get("lines") if isinstance(content.get("lines"), list) else []
+    parts = []
+    for line in lines[:20]:
+        if isinstance(line, dict):
+            speaker = str(line.get("speaker") or "").strip()
+            utterance = str(line.get("text") or "").strip()
+            parts.append(f"{speaker}: {utterance}" if speaker else utterance)
+        elif str(line).strip():
+            parts.append(str(line).strip())
+    return ". ".join(part for part in parts if part)
+
+
 def study_home_text(user: dict, *, html: bool = False) -> str:
     title = "<b>Eng Training</b>" if html else "Eng Training"
     status = db.describe_study_reminder(user)
     if html:
         status = f"<b>{status}</b>"
-    return f"🇬🇧 {title}\n\n{status}\n\n Выбери раздел кнопками"
+    cards = "<b>Карточки</b>" if html else "Карточки"
+    exam = "<b>Экзамен</b>" if html else "Экзамен"
+    level = db.get_preferred_level(user["id"]) if user.get("id") else ""
+    level_line = f"Выбранный уровень: {level}\n\n" if level else "Выбери уровень A1–C2 кнопками ниже.\n\n"
+    return (
+        f"🇬🇧 {title}\n\n{status}\n\n"
+        f"{cards} — учишь материал и сразу видишь перевод с примером.\n"
+        f"{exam} — проверка уже изученного без подсказок, проход от 80%.\n\n"
+        f"{level_line}"
+        "Команды: /review · /talk · /stop_talk · /link 4829"
+    )
+
+
+def tg_level_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=level, callback_data="learn:level:"+level) for level in ("A1", "A2", "B1")],
+        [InlineKeyboardButton(text=level, callback_data="learn:level:"+level) for level in ("B2", "C1", "C2")],
+    ])
 
 
 def tg_settings_text(user: dict) -> str:
@@ -1307,6 +1487,7 @@ def tg_main_menu(user: dict) -> tuple[str, InlineKeyboardMarkup]:
         [InlineKeyboardButton(text="📝 Экзамены", callback_data="learn:exams")],
         [InlineKeyboardButton(text="📊 Статистика", callback_data="learn:stats")],
         [InlineKeyboardButton(text="🗨 Разговорная практика", callback_data="learn:talk")],
+        [InlineKeyboardButton(text="🎭 Ролевой диалог", callback_data="learn:roleplay")],
         [InlineKeyboardButton(text="🔔 Уведомления", callback_data="learn:reminders"), InlineKeyboardButton(text="⚙️ Настройки", callback_data="learn:settings")],
         [InlineKeyboardButton(text="▶️ Продолжить занятие", callback_data="learn:resume")],
     ]
@@ -1336,15 +1517,34 @@ async def _tg_delete_last(session: dict | None, chat_id: int):
     session["last_audio_msg_id"] = None
 
 
+@dp.error()
+async def tg_unhandled_error(event: ErrorEvent):
+    print(f"[TG] handler error: {event.exception!r}", flush=True)
+    update = event.update
+    message = update.message
+    if message is None and update.callback_query is not None:
+        message = update.callback_query.message
+    if message is not None:
+        try:
+            await message.answer("Не удалось выполнить команду. Напиши /menu и попробуй ещё раз.")
+        except Exception:
+            pass
+    return True
+
+
 @dp.message(Command("start", "menu"))
 async def tg_start(message: Message):
-    user = db.get_or_create_user("tg", message.from_user.id)
-    await message.answer(study_home_text(user, html=True), reply_markup=tg_launch_keyboard(), parse_mode="HTML")
+    try:
+        user = await asyncio.to_thread(db.get_or_create_user, "tg", message.from_user.id)
+        await message.answer(study_home_text(user, html=True), reply_markup=tg_launch_keyboard(), parse_mode="HTML")
+    except Exception as exc:
+        print(f"[TG] /start|/menu failed: {exc}", flush=True)
+        await message.answer("Не удалось открыть меню. Попробуй /menu ещё раз.")
 
 
 @dp.message(Command("review"))
 async def tg_review_command(message: Message):
-    user = db.get_or_create_user("tg", message.from_user.id)
+    user = await asyncio.to_thread(db.get_or_create_user, "tg", message.from_user.id)
     await _tg_begin(message, user, "due", None)
 
 
@@ -1390,7 +1590,7 @@ def reminder_reply(user: dict, text: str) -> str:
 
 @dp.message(Command("reminder"))
 async def tg_reminder_command(message: Message):
-    user = db.get_or_create_user("tg", message.from_user.id)
+    user = await asyncio.to_thread(db.get_or_create_user, "tg", message.from_user.id)
     try:
         await message.answer(reminder_reply(user, message.text or ""))
     except ValueError as exc:
@@ -1413,7 +1613,7 @@ async def tg_link_account(message: Message):
         await message.answer(f"❌ {msg}")
         return
 
-    user = db.get_or_create_user("tg", message.from_user.id)
+    user = await asyncio.to_thread(db.get_or_create_user, "tg", message.from_user.id)
     text, kb = tg_main_menu(user)
     await message.answer(f"✅ {msg}\n\n{text}", reply_markup=kb, parse_mode="HTML")
 
@@ -1438,7 +1638,7 @@ async def tg_talk_stop(message: Message):
 async def tg_ai_chat_message(message: Message):
     launch = TG_LAUNCH_ACTIONS.get((message.text or "").strip())
     if launch:
-        user = db.get_or_create_user("tg", message.from_user.id)
+        user = await asyncio.to_thread(db.get_or_create_user, "tg", message.from_user.id)
         await _tg_handle_launch(message, user, launch)
         return
     study_key=f"tg:{message.from_user.id}"
@@ -1449,8 +1649,8 @@ async def tg_ai_chat_message(message: Message):
             study_session["awaiting_text_item_id"] = None
             await message.answer("Этот вопрос уже сменился. Открой актуальный вопрос и отправь ответ ещё раз.")
             return
-        result = _accept_text_answer(study_session, message.text or "")
-        _new_catalogue_snapshot(study_session)
+        result = await asyncio.to_thread(lambda: _accept_text_answer(study_session, message.text or ""))
+        await asyncio.to_thread(_new_catalogue_snapshot, study_session)
         await message.answer(result["notice"])
         await _new_tg_show(message.chat.id,message.from_user.id,study_key)
         return
@@ -1476,8 +1676,8 @@ async def tg_ai_chat_message(message: Message):
 vk_api_url = os.getenv("VK_API_URL", "https://myteam.mail.ru/bot/v1").rstrip("/")
 vk_token = os.getenv("VK_BOT_TOKEN", "")
 
-print(f"[VK] API URL: {vk_api_url}")
-print(f"[VK] Token present: {bool(vk_token)}")
+print(f"[VK] API URL: {vk_api_url}", flush=True)
+print(f"[VK] Token present: {bool(vk_token)}", flush=True)
 
 vk_bot = VkWorkspaceBot(
     token=vk_token,
@@ -1660,8 +1860,19 @@ def _vk_delete_step_messages(bot: VkWorkspaceBot, chat_id: str, session: dict):
     session["vk_step_message_ids"] = []
 
 
+def _vk_command_name(text: str) -> str:
+    """First token of a VK message as a slash-command name, without @bot suffix."""
+    clean = html_unescape(text or "").replace("\u00a0", " ").strip().lower()
+    if not clean:
+        return ""
+    token = clean.split()[0]
+    if token.startswith("/"):
+        token = token[1:]
+    return token.split("@", 1)[0]
+
+
 def vk_message_cb(bot: VkWorkspaceBot, chat_id: str, text: str):
-    print(f"[VK] message from {chat_id}: {text[:80]!r}")
+    print(f"[VK] message from {chat_id}: {text[:80]!r}", flush=True)
     clean_text = (text or "").strip()
     user = db.get_or_create_user("vk", chat_id)
     launch = TG_LAUNCH_ACTIONS.get(clean_text)
@@ -1682,23 +1893,24 @@ def vk_message_cb(bot: VkWorkspaceBot, chat_id: str, text: str):
         _new_vk_show(chat_id, study_key)
         return
 
-    if clean_text.lower() in ("/link", "код", "привязка", "/start", "старт", "меню", "/menu", "start"):
-        if clean_text.lower() in ("/link", "код", "привязка"):
-            code = db.generate_vk_link_code(chat_id)
-            bot.send_text(
-                chat_id=chat_id,
-                text=(
-                    f"🔗 Ваш 4-значный код привязки: {code}\n"
-                    f"Действует 10 минут.\n\n"
-                    f"Отправьте в Telegram-боте команду:\n/link {code}"
-                ),
-            )
-            return
+    command = _vk_command_name(clean_text)
+    if command in ("link", "код", "привязка") or clean_text.lower() in ("код", "привязка"):
+        code = db.generate_vk_link_code(chat_id)
+        bot.send_text(
+            chat_id=chat_id,
+            text=(
+                f"🔗 Ваш 4-значный код привязки: {code}\n"
+                f"Действует 10 минут.\n\n"
+                f"Отправьте в Telegram-боте команду:\n/link {code}"
+            ),
+        )
+        return
+    if command in ("start", "menu", "старт", "меню"):
         vk_send_menu(chat_id, user)
         return
 
     lowered = clean_text.lower()
-    if lowered in {"/review", "review", "повторить", "повторение", "повторить к сроку"}:
+    if command in {"review", "повторить", "повторение"} or lowered in {"повторить к сроку"}:
         _vk_handle_launch(bot, chat_id, user, "due")
         return
 
@@ -1872,6 +2084,29 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
             bot.answer_callback_query(query_id=query_id,text="Готово")
             _new_vk_show(chat_id,s_key)
             return
+        if action == "replay-audio":
+            item=session["queue"][0]
+            if item.get("item_type") != "listening" or int(parts[2]) != int(item["id"]):
+                bot.answer_callback_query(query_id=query_id,text="Аудио недоступно",show_alert=True); return
+            bot.answer_callback_query(query_id=query_id,text="Повторяю запись…")
+            _vk_send_listening_clip(chat_id, session)
+            return
+        if action == "audio-dialogue":
+            item=session["queue"][0]
+            if item.get("item_type") != "dialogue" or int(parts[2]) != int(item["id"]):
+                bot.answer_callback_query(query_id=query_id,text="Озвучка недоступна",show_alert=True); return
+            speech=_dialogue_speech(item)
+            if not speech:
+                bot.answer_callback_query(query_id=query_id,text="Нет реплик",show_alert=True); return
+            bot.answer_callback_query(query_id=query_id,text="Готовлю озвучку…")
+            try:
+                audio_path=tts.get_audio_path(speech,int(item["id"]))
+                response=bot.send_voice(chat_id=chat_id,file_path=audio_path)
+                _vk_track_message(session,response)
+            except Exception as exc:
+                print(f"[TTS] VK dialogue audio failed: {exc}")
+                bot.send_text(chat_id=chat_id,text="Не удалось озвучить диалог. Попробуй позже.")
+            return
         if action in ("audio", "audio-word", "audio-example"):
             item=session["queue"][0]
             if session.get("mode") == "exam" or int(parts[2]) != int(item["id"]) or item.get("item_type") not in ("word", "phrase"):
@@ -1957,20 +2192,26 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
 
 def run_vk_bot():
     if not vk_token:
-        print("[VK] VK_BOT_TOKEN не задан — VK-бот не запущен")
+        print("[VK] VK_BOT_TOKEN не задан — VK-бот не запущен", flush=True)
         return
     vk_bot.message_handler = vk_message_cb
     vk_bot.button_handler = vk_button_cb
-    print("[VK] Polling started…")
+    print("[VK] Polling started…", flush=True)
     try:
         # Быстрая проверка, что API отвечает
         self_info = vk_bot._get("self/get")
-        print(f"[VK] self/get OK: {self_info}")
+        print(f"[VK] self/get OK: {self_info}", flush=True)
     except Exception as e:
-        print(f"[VK] self/get FAILED: {e}")
-        print("[VK] Проверьте VK_API_URL и VK_BOT_TOKEN в .env")
-        print("     Правильный URL можно узнать у Metabot командой /start")
-    vk_bot.start_polling()
+        print(f"[VK] self/get FAILED: {e}", flush=True)
+        print("[VK] Проверьте VK_API_URL и VK_BOT_TOKEN в .env", flush=True)
+        print("     Правильный URL можно узнать у Metabot командой /start", flush=True)
+    while True:
+        try:
+            vk_bot.start_polling()
+            return
+        except Exception as e:
+            print(f"[VK] polling crashed: {e}", flush=True)
+            time.sleep(5)
 
 
 def _reminder_text(stats: dict, total_items: int) -> str:
@@ -1985,7 +2226,8 @@ def _reminder_text(stats: dict, total_items: int) -> str:
 async def _send_study_reminders():
     """Send today's reminder. The published catalogue is read once per ready batch."""
     ready = []
-    for user in db.get_reminder_users():
+    users = await asyncio.to_thread(db.get_reminder_users)
+    for user in users:
         try:
             zone = db.study_zone(user.get("study_reminder_timezone"))
             local_now = datetime.now(zone)
@@ -1996,13 +2238,14 @@ async def _send_study_reminders():
                 continue
             ready.append((user, local_date))
         except Exception as exc:
-            print(f"[Reminder] User {user.get('id')} failed: {exc}")
+            print(f"[Reminder] User {user.get('id')} failed: {exc}", flush=True)
     if not ready:
         return
-    total_items = len(db.get_all_published_learning_items())
+    catalogue = await asyncio.to_thread(db.get_all_published_learning_items)
+    total_items = len(catalogue)
     for user, local_date in ready:
         try:
-            stats = db.get_learning_statistics(user["id"])
+            stats = await asyncio.to_thread(db.get_learning_statistics, user["id"])
             due_text = _reminder_text(stats, total_items)
             delivered = False
             if user.get("tg_id"):
@@ -2010,17 +2253,17 @@ async def _send_study_reminders():
                     await tg_bot.send_message(int(user["tg_id"]), due_text)
                     delivered = True
                 except Exception as exc:
-                    print(f"[Reminder] Telegram delivery failed for user {user['id']}: {exc}")
+                    print(f"[Reminder] Telegram delivery failed for user {user['id']}: {exc}", flush=True)
             if not delivered and user.get("vk_id"):
                 try:
-                    vk_bot.send_text(chat_id=str(user["vk_id"]), text=due_text)
+                    await asyncio.to_thread(vk_bot.send_text, str(user["vk_id"]), due_text)
                     delivered = True
                 except Exception as exc:
-                    print(f"[Reminder] VK delivery failed for user {user['id']}: {exc}")
+                    print(f"[Reminder] VK delivery failed for user {user['id']}: {exc}", flush=True)
             if delivered:
-                db.mark_reminder_sent(user["id"], local_date)
+                await asyncio.to_thread(db.mark_reminder_sent, user["id"], local_date)
         except Exception as exc:
-            print(f"[Reminder] User {user.get('id')} failed: {exc}")
+            print(f"[Reminder] User {user.get('id')} failed: {exc}", flush=True)
 
 
 async def study_reminder_loop():
@@ -2033,22 +2276,50 @@ async def study_reminder_loop():
         await asyncio.sleep(30)
 
 
+TG_BOT_COMMANDS = [
+    BotCommand(command="start", description="Открыть меню"),
+    BotCommand(command="menu", description="Открыть меню"),
+    BotCommand(command="reminder", description="Когда включены уведомления"),
+]
+
+
+async def _run_telegram():
+    """Keep Telegram polling alive. VK already runs in another thread."""
+    token = (os.getenv("TG_BOT_TOKEN") or "").strip()
+    if not token:
+        print("[TG] TG_BOT_TOKEN не задан — Telegram-бот не запущен, VK продолжает работу", flush=True)
+        while True:
+            await asyncio.sleep(3600)
+
+    delay = 5
+    while True:
+        try:
+            try:
+                await tg_bot.set_my_commands(TG_BOT_COMMANDS)
+            except Exception as exc:
+                print(f"[TG] set_my_commands failed: {exc}", flush=True)
+            print("Запуск Telegram бота...", flush=True)
+            await dp.start_polling(tg_bot)
+            delay = 5
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print(f"[TG] сеть/polling: {exc}", flush=True)
+            print(f"[TG] повтор через {delay}с; VK-бот продолжает работу", flush=True)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 60)
+
+
 async def main():
     start_sync_worker()
-    print("SQLite local database initialized; cloud sync worker started.")
-    print("Запуск VK WorkSpace / VK Teams бота в фоновом потоке...")
+    print("SQLite local database initialized; cloud sync worker started.", flush=True)
+    print("Запуск VK WorkSpace / VK Teams бота в фоновом потоке...", flush=True)
     vk_thread = threading.Thread(target=run_vk_bot, daemon=True)
     vk_thread.start()
 
-    print("Запуск ежедневных напоминаний...")
+    print("Запуск ежедневных напоминаний...", flush=True)
     asyncio.create_task(study_reminder_loop())
-    print("Запуск Telegram бота...")
-    await tg_bot.set_my_commands([
-        BotCommand(command="start", description="Открыть меню"),
-        BotCommand(command="menu", description="Открыть меню"),
-        BotCommand(command="reminder", description="Когда включены уведомления"),
-    ])
-    await dp.start_polling(tg_bot)
+    await _run_telegram()
 
 
 if __name__ == "__main__":

@@ -1,5 +1,7 @@
 import os
+import json
 import random
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
@@ -75,11 +77,20 @@ def get_or_create_user(platform: str, external_id: str | int) -> dict:
     if res.data:
         return res.data[0]
 
-    new_user = supabase.table("users").insert({
-        col: val,
-        "study_reminder_timezone": DEFAULT_STUDY_TIMEZONE,
-    }).execute()
-    return new_user.data[0]
+    try:
+        new_user = supabase.table("users").insert({
+            col: val,
+            "study_reminder_timezone": DEFAULT_STUDY_TIMEZONE,
+        }).execute()
+        if new_user.data:
+            return new_user.data[0]
+    except sqlite3.IntegrityError:
+        pass
+
+    res = supabase.table("users").select("*").eq(col, val).execute()
+    if res.data:
+        return res.data[0]
+    raise RuntimeError("Не удалось создать или найти пользователя")
 
 
 def generate_vk_link_code(vk_chat_id: str) -> str:
@@ -232,17 +243,25 @@ def get_published_learning_courses() -> list[dict]:
     )
 
 
-def get_all_published_learning_items(page_size: int = 500) -> list[dict]:
-    """Fetch the complete published catalogue in bounded pages."""
+def get_all_published_learning_items(
+    page_size: int = 500,
+    item_type: str | None = None,
+    course_id: int | None = None,
+) -> list[dict]:
+    """Fetch the published catalogue in bounded pages, optionally narrowed by type/course."""
     page_size = max(50, min(int(page_size), 1000))
     rows = []
     start = 0
     while True:
-        batch = (
+        query = (
             supabase.table("learning_items").select("*")
-            .eq("status", "published").order("id")
-            .range(start, start + page_size - 1).execute().data or []
+            .eq("status", "published")
         )
+        if item_type:
+            query = query.eq("item_type", item_type)
+        if course_id is not None:
+            query = query.eq("course_id", int(course_id))
+        batch = query.order("id").range(start, start + page_size - 1).execute().data or []
         rows.extend(batch)
         if len(batch) < page_size:
             break
@@ -467,6 +486,7 @@ def create_learning_session(
     if platform not in {"tg", "vk"}:
         raise ValueError("Unsupported platform")
     clean_ids = [int(item_id) for item_id in item_ids[:500]]
+    now = datetime.now(timezone.utc).isoformat()
     result = supabase.table("learning_sessions").insert({
         "user_id": user_id,
         "platform": platform,
@@ -475,6 +495,8 @@ def create_learning_session(
         "queue": clean_ids,
         "state": state if isinstance(state, dict) else {},
         "items_total": len(clean_ids),
+        "started_at": now,
+        "updated_at": now,
     }).execute()
     return result.data[0]
 
@@ -505,6 +527,7 @@ def create_exam_attempt(user_id: str, session_id: int, period: str, total_questi
         "session_id": int(session_id),
         "period": period,
         "total_questions": max(0, int(total_questions)),
+        "started_at": datetime.now(timezone.utc).isoformat(),
     }).execute()
     return result.data[0]
 
@@ -739,5 +762,297 @@ def get_reminder_users() -> list[dict]:
     ).eq("study_reminder_enabled", True).execute().data or []
 
 
+def get_preferred_level(user_id: str) -> str:
+    rows = (
+        supabase.table("user_settings").select("preferences")
+        .eq("user_id", user_id).limit(1).execute().data or []
+    )
+    prefs = rows[0].get("preferences") if rows else {}
+    if isinstance(prefs, str):
+        try:
+            prefs = json.loads(prefs)
+        except (TypeError, ValueError):
+            prefs = {}
+    level = str((prefs or {}).get("preferred_level") or "").upper()
+    return level if level in {"A1", "A2", "B1", "B2", "C1", "C2"} else ""
+
+
+def set_preferred_level(user_id: str, level: str) -> dict:
+    chosen = str(level or "").upper()
+    if chosen not in {"A1", "A2", "B1", "B2", "C1", "C2"}:
+        raise ValueError("Уровень должен быть A1–C2")
+    existing = (
+        supabase.table("user_settings").select("*")
+        .eq("user_id", user_id).limit(1).execute().data or []
+    )
+    prefs = dict(existing[0].get("preferences") or {}) if existing else {}
+    if not isinstance(prefs, dict):
+        prefs = {}
+    prefs["preferred_level"] = chosen
+    payload = {
+        "user_id": user_id,
+        "preferences": prefs,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    if existing:
+        timezone_name = existing[0].get("timezone") or DEFAULT_STUDY_TIMEZONE
+        payload["timezone"] = timezone_name
+        payload["notifications_enabled"] = bool(existing[0].get("notifications_enabled"))
+        if existing[0].get("notification_time"):
+            payload["notification_time"] = existing[0]["notification_time"]
+    result = supabase.table("user_settings").upsert(payload, on_conflict="user_id").execute()
+    return result.data[0] if result.data else payload
+
+
+def get_active_course_title(user_id: str) -> str:
+    rows = (
+        supabase.table("learning_sessions").select("state")
+        .eq("user_id", user_id).order("started_at", desc=True).limit(5).execute().data or []
+    )
+    for row in rows:
+        state = row.get("state") if isinstance(row.get("state"), dict) else {}
+        course_id = state.get("course_id")
+        if not course_id:
+            continue
+        courses = (
+            supabase.table("learning_courses").select("title")
+            .eq("id", int(course_id)).limit(1).execute().data or []
+        )
+        if courses:
+            return str(courses[0].get("title") or "").strip()
+    return ""
+
+
+def get_ai_tutor_session(session_key: str) -> dict | None:
+    rows = (
+        supabase.table("ai_tutor_sessions").select("*")
+        .eq("session_key", str(session_key)).limit(1).execute().data or []
+    )
+    return rows[0] if rows else None
+
+
+def save_ai_tutor_session(
+    session_key: str,
+    history: list,
+    user_id: str | None = None,
+    mode: str = "free",
+    dialogue_item_id: int | None = None,
+) -> dict:
+    payload = {
+        "session_key": str(session_key),
+        "history": list(history or [])[-40:],
+        "mode": str(mode or "free")[:40],
+        "dialogue_item_id": int(dialogue_item_id) if dialogue_item_id else None,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    if user_id:
+        payload["user_id"] = user_id
+    existing = get_ai_tutor_session(session_key)
+    if existing:
+        result = supabase.table("ai_tutor_sessions").update(payload).eq("id", existing["id"]).execute()
+        return result.data[0] if result.data else {**existing, **payload}
+    result = supabase.table("ai_tutor_sessions").insert(payload).execute()
+    return result.data[0] if result.data else payload
+
+
+def clear_ai_tutor_session(session_key: str) -> None:
+    supabase.table("ai_tutor_sessions").delete().eq("session_key", str(session_key)).execute()
+
+
+def tutor_context(user_id: str, dialogue_item: dict | None = None) -> dict:
+    """Facts injected into the AI tutor system prompt."""
+    levels = get_user_skill_levels(user_id)
+    preferred = get_preferred_level(user_id)
+    speaking = next((row for row in levels if row.get("skill") == "speaking"), None)
+    sample = speaking or (max(levels, key=lambda row: float(row.get("confidence") or 0)) if levels else None)
+    cefr = str((sample or {}).get("cefr_level") or preferred or "A1")
+    progress = get_user_item_progress(user_id)
+    mistake_ids = [int(row["item_id"]) for row in progress if row.get("in_mistakes_pool") and row.get("item_id") is not None]
+    mistakes = []
+    if mistake_ids:
+        items = get_published_learning_items_by_ids(mistake_ids[:8])
+        mistakes = [
+            f"{item.get('title') or ''} — {item.get('translation') or item.get('item_type') or ''}".strip(" —")
+            for item in items
+        ]
+    roleplay = None
+    if dialogue_item and dialogue_item.get("item_type") == "dialogue":
+        content = dialogue_item.get("content") if isinstance(dialogue_item.get("content"), dict) else {}
+        lines = content.get("lines") if isinstance(content.get("lines"), list) else []
+        script = []
+        for line in lines[:20]:
+            if isinstance(line, dict):
+                script.append(f"{line.get('speaker') or 'Speaker'}: {line.get('text') or ''}")
+            else:
+                script.append(str(line))
+        roleplay = {
+            "title": str(dialogue_item.get("title") or dialogue_item.get("body") or "Dialogue"),
+            "script": "\n".join(script),
+        }
+    return {
+        "cefr_level": cefr,
+        "mistakes": mistakes,
+        "course_title": get_active_course_title(user_id),
+        "roleplay": roleplay,
+    }
+
+
 def mark_reminder_sent(user_id: str, local_date: str):
     supabase.table("users").update({"last_reminder_date": local_date}).eq("id", user_id).execute()
+
+
+def _user_search_haystack(row: dict) -> str:
+    return " ".join(str(row.get(key) or "") for key in ("id", "tg_id", "vk_id")).lower()
+
+
+def list_admin_users(q: str = "", platform: str = "", reminder: str = "") -> list[dict]:
+    """All learner accounts, newest first. Search and filters stay in Python for SQLite."""
+    rows = supabase.table("users").select("*").order("created_at", desc=True).execute().data or []
+    needle = (q or "").strip().lower()
+    platform = (platform or "").strip().lower()
+    reminder = (reminder or "").strip().lower()
+    out = []
+    for row in rows:
+        if platform == "tg" and not row.get("tg_id"):
+            continue
+        if platform == "vk" and not row.get("vk_id"):
+            continue
+        if platform == "linked" and not (row.get("tg_id") and row.get("vk_id")):
+            continue
+        if reminder == "on" and not row.get("study_reminder_enabled"):
+            continue
+        if reminder == "off" and row.get("study_reminder_enabled"):
+            continue
+        if needle and needle not in _user_search_haystack(row):
+            continue
+        out.append(row)
+    return out
+
+
+def users_overview(rows: list[dict] | None = None) -> dict:
+    rows = rows if rows is not None else list_admin_users()
+    return {
+        "total": len(rows),
+        "telegram": sum(1 for row in rows if row.get("tg_id")),
+        "vk": sum(1 for row in rows if row.get("vk_id")),
+        "linked": sum(1 for row in rows if row.get("tg_id") and row.get("vk_id")),
+        "reminders": sum(1 for row in rows if row.get("study_reminder_enabled")),
+    }
+
+
+def attach_user_activity(users: list[dict]) -> list[dict]:
+    """Add answer/session totals for the current page of users."""
+    ids = [row["id"] for row in users if row.get("id")]
+    if not ids:
+        return users
+    events = (
+        supabase.table("answer_events").select("user_id,is_correct,created_at")
+        .in_("user_id", ids).execute().data or []
+    )
+    sessions = (
+        supabase.table("learning_sessions").select("user_id,status")
+        .in_("user_id", ids).execute().data or []
+    )
+    by_events = {}
+    for event in events:
+        entry = by_events.setdefault(event["user_id"], {"attempts": 0, "correct": 0, "last_answer_at": None})
+        entry["attempts"] += 1
+        entry["correct"] += int(bool(event.get("is_correct")))
+        stamp = event.get("created_at")
+        if stamp and (not entry["last_answer_at"] or str(stamp) > str(entry["last_answer_at"])):
+            entry["last_answer_at"] = stamp
+    by_sessions = {}
+    for session in sessions:
+        entry = by_sessions.setdefault(session["user_id"], {"sessions": 0, "open_sessions": 0})
+        entry["sessions"] += 1
+        if session.get("status") in {"active", "paused"}:
+            entry["open_sessions"] += 1
+    for row in users:
+        stats = by_events.get(row["id"], {"attempts": 0, "correct": 0, "last_answer_at": None})
+        sess = by_sessions.get(row["id"], {"sessions": 0, "open_sessions": 0})
+        attempts = int(stats["attempts"])
+        row["activity"] = {
+            "attempts": attempts,
+            "correct": int(stats["correct"]),
+            "accuracy": round(stats["correct"] * 100 / attempts, 1) if attempts else 0.0,
+            "last_answer_at": stats["last_answer_at"],
+            "sessions": int(sess["sessions"]),
+            "open_sessions": int(sess["open_sessions"]),
+            "linked": bool(row.get("tg_id") and row.get("vk_id")),
+        }
+    return users
+
+
+def _item_lookup(item_ids) -> dict:
+    clean = []
+    for value in item_ids or []:
+        try:
+            item_id = int(value)
+        except (TypeError, ValueError):
+            continue
+        if item_id > 0 and item_id not in clean:
+            clean.append(item_id)
+    if not clean:
+        return {}
+    rows = (
+        supabase.table("learning_items").select("id,title,item_type,level")
+        .in_("id", clean).execute().data or []
+    )
+    return {int(row["id"]): row for row in rows}
+
+
+def get_admin_user(user_id: str) -> dict | None:
+    """Full learner card for the administration panel."""
+    rows = supabase.table("users").select("*").eq("id", user_id).limit(1).execute().data or []
+    if not rows:
+        return None
+    user = rows[0]
+    stats = get_learning_statistics(user_id)
+    levels = get_user_skill_levels(user_id)
+    events = (
+        supabase.table("answer_events").select("*")
+        .eq("user_id", user_id).order("created_at", desc=True).limit(50).execute().data or []
+    )
+    sessions = (
+        supabase.table("learning_sessions")
+        .select("id,platform,session_type,status,answered_count,correct_count,items_total,started_at,ended_at,updated_at")
+        .eq("user_id", user_id).order("started_at", desc=True).limit(20).execute().data or []
+    )
+    titles = _item_lookup([row.get("item_id") for row in events])
+    for event in events:
+        item = titles.get(int(event["item_id"])) if event.get("item_id") is not None else None
+        event["item_title"] = (item or {}).get("title") or ""
+        event["item_type"] = (item or {}).get("item_type") or ""
+    return {
+        "user": user,
+        "stats": stats,
+        "levels": levels,
+        "events": events,
+        "sessions": sessions,
+        "exams": stats.get("exams") or [],
+    }
+
+
+def update_admin_user_settings(user_id: str, enabled: bool, reminder_time: str, timezone_name: str) -> dict:
+    if not supabase.table("users").select("id").eq("id", user_id).limit(1).execute().data:
+        raise KeyError("user")
+    timezone_name = canonical_timezone(timezone_name or DEFAULT_STUDY_TIMEZONE)
+    set_study_timezone(user_id, timezone_name)
+    return set_study_reminder(user_id, bool(enabled), reminder_time or "19:00", timezone_name)
+
+
+def delete_admin_user(user_id: str) -> bool:
+    """Remove a learner and every progress row that points at them."""
+    if not supabase.table("users").select("id").eq("id", user_id).limit(1).execute().data:
+        return False
+    for table in (
+        "answer_events",
+        "user_item_progress",
+        "learning_sessions",
+        "exam_attempts",
+        "user_skill_levels",
+        "user_settings",
+    ):
+        supabase.table(table).delete().eq("user_id", user_id).execute()
+    supabase.table("users").delete().eq("id", user_id).execute()
+    return True

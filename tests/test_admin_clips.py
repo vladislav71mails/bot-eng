@@ -92,5 +92,5 @@ class ClipUploadTests(unittest.TestCase):
 
     def test_home_has_mobile_and_clip_controls(self):
         page = self.client.get("/").get_data(as_text=True)
-        for marker in ("menuToggle", "liExamplePronunciation", "liClipUpload", "guideListen", "renderRecent", "p.get('q')"):
+        for marker in ("menuToggle", "liExamplePronunciation", "liClipUpload", "guideListen", "renderRecent", "p.get('q')", "view-users", "data-view=\"users\"", "sUsers", "users-layout", "syncEnabled", "sync-actions", "migration-sync-align.sql"):
             self.assertIn(marker, page)
