@@ -140,7 +140,7 @@ AI_TUTOR_SESSIONS = TutorSessionMap()
 # Unified catalogue is the primary learner experience.
 from lesson_engine import select_items, make_choices, skill_for_item, answer_is_correct as lesson_engine_answer_is_correct, BALANCED_SKILLS
 from learning_runtime import restore_session, filter_exam_items
-from local_store import start_sync_worker
+from local_store import start_sync_worker, database_diagnostics
 
 REVIEW_QUEUE_MODES = {"due", "mistakes"}
 
@@ -2312,6 +2312,15 @@ async def _run_telegram():
 
 async def main():
     start_sync_worker()
+    info = database_diagnostics()
+    print(
+        "[DB] SQLite "
+        f"path={info['path']} exists={info['exists']} size={info['size_bytes']} "
+        f"published_items={info['published_items']} "
+        f"published_courses={info['published_courses']} "
+        f"by_type={info['published_items_by_type']}",
+        flush=True,
+    )
     print("SQLite local database initialized; cloud sync worker started.", flush=True)
     print("Запуск VK WorkSpace / VK Teams бота в фоновом потоке...", flush=True)
     vk_thread = threading.Thread(target=run_vk_bot, daemon=True)
