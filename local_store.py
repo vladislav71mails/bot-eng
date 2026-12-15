@@ -220,7 +220,19 @@ def database_diagnostics() -> dict[str, Any]:
             row["item_type"]: row["n"]
             for row in con.execute(
                 "SELECT item_type, COUNT(*) AS n FROM learning_items "
-                "WHERE status='published' GROUP BY item_type ORDER BY item_type"
+                "WHERE lower(trim(status))='published' GROUP BY item_type ORDER BY item_type"
+            ).fetchall()
+        }
+        items_by_status = {
+            row["status"] or "<NULL>": row["n"]
+            for row in con.execute(
+                "SELECT status, COUNT(*) AS n FROM learning_items GROUP BY status ORDER BY status"
+            ).fetchall()
+        }
+        courses_by_status = {
+            row["status"] or "<NULL>": row["n"]
+            for row in con.execute(
+                "SELECT status, COUNT(*) AS n FROM learning_courses GROUP BY status ORDER BY status"
             ).fetchall()
         }
     return {
@@ -230,6 +242,8 @@ def database_diagnostics() -> dict[str, Any]:
         "published_items": published_items,
         "published_courses": published_courses,
         "published_items_by_type": items_by_type,
+        "items_by_status": items_by_status,
+        "courses_by_status": courses_by_status,
     }
 
 
