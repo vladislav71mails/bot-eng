@@ -211,10 +211,10 @@ def database_diagnostics() -> dict[str, Any]:
     init_db()
     with _session() as con:
         published_items = con.execute(
-            "SELECT COUNT(*) FROM learning_items WHERE status='published'"
+            "SELECT COUNT(*) FROM learning_items WHERE lower(trim(status))='published'"
         ).fetchone()[0]
         published_courses = con.execute(
-            "SELECT COUNT(*) FROM learning_courses WHERE status='published'"
+            "SELECT COUNT(*) FROM learning_courses WHERE lower(trim(status))='published'"
         ).fetchone()[0]
         items_by_type = {
             row["item_type"]: row["n"]
