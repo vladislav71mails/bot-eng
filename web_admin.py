@@ -21,6 +21,7 @@ from local_store import (
     set_sync_settings,
     enqueue_snapshot,
     retry_failed_sync,
+    database_diagnostics,
 )
 import db as learning_db
 
@@ -43,6 +44,15 @@ password = os.getenv("WEB_ADMIN_PASSWORD", "")
 # The administration panel reads/writes the same local SQLite database as both bots.
 # Cloud synchronization runs in the background and is not required for admin operations.
 start_sync_worker()
+_db_info = database_diagnostics()
+print(
+    "[DB][admin] SQLite "
+    f"path={_db_info['path']} exists={_db_info['exists']} size={_db_info['size_bytes']} "
+    f"published_items={_db_info['published_items']} "
+    f"published_courses={_db_info['published_courses']} "
+    f"by_type={_db_info['published_items_by_type']}",
+    flush=True,
+)
 
 def auth(fn):
     @wraps(fn)
