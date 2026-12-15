@@ -1106,6 +1106,12 @@ async def tg_new_learning_menu(cb: CallbackQuery):
     await cb.answer()
     if action=="courses":
         courses=db.get_published_learning_courses()
+        if not courses:
+            info = database_diagnostics()
+            print("[CATALOGUE][tg] no published courses "
+                  f"path={info['path']} size={info['size_bytes']} "
+                  f"published_courses={info['published_courses']} "
+                  f"courses_by_status={info.get('courses_by_status', {})}", flush=True)
         rows=[[InlineKeyboardButton(text=(c["title"][:60]),callback_data=f"learn:course:{c['id']}")] for c in courses]
         rows.append([InlineKeyboardButton(text="↩️ Меню",callback_data="learn:menu")])
         await cb.message.answer("🧭 <b>Тематические курсы</b>\nВыбери программу:",reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),parse_mode="HTML")
@@ -1160,6 +1166,13 @@ async def tg_new_learning_menu(cb: CallbackQuery):
         try: session=await asyncio.to_thread(_new_catalogue_session,user["id"],"tg",mode,item_type,period,course_id)
         except Exception as exc: await cb.message.answer(f"Ошибка каталога: {exc}. Примени миграции каталога и прогресса."); return
         if not session:
+            info = database_diagnostics()
+            print("[CATALOGUE][tg] empty learning selection "
+                  f"mode={mode} item_type={item_type} course_id={course_id} "
+                  f"path={info['path']} size={info['size_bytes']} "
+                  f"published_items={info['published_items']} "
+                  f"by_type={info['published_items_by_type']} "
+                  f"items_by_status={info.get('items_by_status', {})}", flush=True)
             if mode in REVIEW_QUEUE_MODES:
                 text, kb = tg_main_menu(user)
                 await cb.message.answer(_queue_empty_message(mode) + "\n\n" + text, reply_markup=kb, parse_mode="HTML")
@@ -1962,6 +1975,12 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
         action=cb_data.split(":",1)[1]
         if action=="courses":
             courses=db.get_published_learning_courses()
+            if not courses:
+                info = database_diagnostics()
+                print("[CATALOGUE][vk] no published courses "
+                      f"path={info['path']} size={info['size_bytes']} "
+                      f"published_courses={info['published_courses']} "
+                      f"courses_by_status={info.get('courses_by_status', {})}", flush=True)
             rows=[[{"text":c["title"][:60],"callbackData":f"learn:course:{c['id']}"}] for c in courses]
             bot.answer_callback_query(query_id=query_id,text="Курсы")
             bot.send_text(chat_id=chat_id,text="🧭 Тематические курсы:",inline_keyboard_markup=json.dumps(rows,ensure_ascii=False)); return
@@ -2030,6 +2049,13 @@ def vk_button_cb(bot: VkWorkspaceBot, chat_id: str, cb_data: str, query_id: str)
             except Exception as exc:
                 bot.answer_callback_query(query_id=query_id,text="Ошибка каталога",show_alert=True); bot.send_text(chat_id=chat_id,text=f"Ошибка: {exc}. Примени миграции каталога и прогресса."); return
             if not session:
+                info = database_diagnostics()
+                print("[CATALOGUE][vk] empty learning selection "
+                      f"mode={mode} item_type={item_type} course_id={course_id} "
+                      f"path={info['path']} size={info['size_bytes']} "
+                      f"published_items={info['published_items']} "
+                      f"by_type={info['published_items_by_type']} "
+                      f"items_by_status={info.get('items_by_status', {})}", flush=True)
                 if mode in REVIEW_QUEUE_MODES:
                     bot.answer_callback_query(query_id=query_id,text="Пока пусто")
                     vk_send_sections(chat_id, user, prefix=_queue_empty_message(mode) + "\n\n")
