@@ -318,6 +318,17 @@ def validate_learning_item(raw):
     return row, None
 
 
+@app.get("/api/system/catalogue-diagnostics")
+@auth
+def catalogue_diagnostics():
+    """Expose the exact SQLite file and raw publication status distribution to admins."""
+    try:
+        return jsonify(database_diagnostics())
+    except Exception:
+        app.logger.exception("Could not build catalogue diagnostics")
+        return jsonify(error="Не удалось прочитать диагностику каталога"), 503
+
+
 @app.get("/api/courses")
 @auth
 def learning_courses():
