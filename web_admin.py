@@ -1296,6 +1296,7 @@ def course_learning_health(course_id):
                 published_learning += 1
                 content = item.get("content") if isinstance(item.get("content"), dict) else {}
                 missing = [field for field, value in (
+                    ("основной текст", item.get("body")),
                     ("перевод", item.get("translation")),
                     ("пример", item.get("example")),
                     ("перевод примера", item.get("example_translation")),
