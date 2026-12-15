@@ -426,22 +426,38 @@ def learning_items():
             query = query.eq("course_id", int(course_id))
         except ValueError:
             return jsonify(error="Некорректный ID курса"), 400
+    # Search in Python so the endpoint works with both SQLite and Supabase adapters.
+    # The local SQLite adapter intentionally does not implement PostgREST .or_().
     if search:
-        pattern = f"%{search}%"
-        query = query.or_(f"title.ilike.{pattern},body.ilike.{pattern},translation.ilike.{pattern},category.ilike.{pattern},topic.ilike.{pattern}")
-    start = (page - 1) * per_page
-    result = query.range(start, start + per_page - 1).execute()
-    # простой подсчёт общего количества (без count=)
-    total_query = db.table("learning_items").select("id")
-    if item_type: total_query = total_query.eq("item_type", item_type)
-    if status: total_query = total_query.eq("status", status)
-    if level: total_query = total_query.eq("level", level)
-    if category: total_query = total_query.eq("category", category)
-    if course_id: 
-        try: total_query = total_query.eq("course_id", int(course_id))
-        except: pass
-    total = len(total_query.execute().data or [])
-    return jsonify(data=result.data or [], total=total, page=page, per_page=per_page,
+        matches, offset = [], 0
+        while True:
+            batch = query.order("id").range(offset, offset + 999).execute().data or []
+            matches.extend(
+                row for row in batch
+                if any(search.casefold() in str(row.get(field) or "").casefold()
+                       for field in ("title", "body", "translation", "category", "topic"))
+            )
+            if len(batch) < 1000:
+                break
+            offset += 1000
+            if offset >= 50000:
+                return jsonify(error="Слишком много материалов для поиска: лимит 50 000"), 413
+        total = len(matches)
+        start = (page - 1) * per_page
+        rows = matches[start:start + per_page]
+    else:
+        start = (page - 1) * per_page
+        rows = query.range(start, start + per_page - 1).execute().data or []
+        # Count with the same filters, without relying on adapter-specific count support.
+        total_query = db.table("learning_items").select("id")
+        if item_type: total_query = total_query.eq("item_type", item_type)
+        if status: total_query = total_query.eq("status", status)
+        if level: total_query = total_query.eq("level", level)
+        if category: total_query = total_query.eq("category", category)
+        if course_id:
+            total_query = total_query.eq("course_id", int(course_id))
+        total = len(total_query.execute().data or [])
+    return jsonify(data=rows, total=total, page=page, per_page=per_page,
                    pages=max(1, (total + per_page - 1) // per_page))
 
 
@@ -1207,6 +1223,95 @@ def attach_course_items(course_id):
     except Exception:
         app.logger.exception("Could not attach course items")
         return jsonify(error="Не удалось добавить материалы в курс"), 503
+
+@app.post("/api/courses/<int:course_id>/items/attach-matching")
+@auth
+def attach_matching_course_items(course_id):
+    """Attach matching catalogue items to a course without creating duplicate rows."""
+    if not csrf():
+        return jsonify(error="CSRF check failed"), 403
+    raw = request.get_json(silent=True) or {}
+    item_type = str(raw.get("item_type") or "").strip().lower()
+    status = str(raw.get("status") or "published").strip().lower()
+    only_unassigned = raw.get("only_unassigned", True) is not False
+    if item_type and item_type not in LEARNING_TYPES:
+        return jsonify(error="Неизвестный тип материала"), 400
+    if status not in LEARNING_STATUSES:
+        return jsonify(error="Некорректный статус"), 400
+    try:
+        course = db.table("learning_courses").select("id").eq("id", course_id).limit(1).execute().data or []
+        if not course:
+            return jsonify(error="Курс не найден"), 404
+        query = db.table("learning_items").select("id").eq("status", status)
+        if item_type:
+            query = query.eq("item_type", item_type)
+        if only_unassigned:
+            query = query.is_("course_id", "null")
+        ids, offset = [], 0
+        while True:
+            batch = query.order("id").range(offset, offset + 999).execute().data or []
+            ids.extend(int(row["id"]) for row in batch)
+            if len(batch) < 1000:
+                break
+            offset += 1000
+            if offset >= 50000:
+                return jsonify(error="Слишком много материалов за одну операцию (лимит 50 000)"), 413
+        updated = 0
+        for chunk in _chunks(ids):
+            result = db.table("learning_items").update({"course_id": course_id}).in_("id", chunk).execute()
+            updated += len(result.data or [])
+        return jsonify(ok=True, updated=updated, course_id=course_id, status=status,
+                       item_type=item_type or None, only_unassigned=only_unassigned)
+    except Exception:
+        app.logger.exception("Could not bulk-attach course items")
+        return jsonify(error="Не удалось массово добавить материалы в курс"), 503
+
+
+@app.get("/api/courses/<int:course_id>/health")
+@auth
+def course_learning_health(course_id):
+    try:
+        course_rows = db.table("learning_courses").select("*").eq("id", course_id).limit(1).execute().data or []
+        if not course_rows:
+            return jsonify(error="Курс не найден"), 404
+        rows, offset = [], 0
+        while True:
+            batch = db.table("learning_items").select("*").eq("course_id", course_id).order("id").range(offset, offset + 999).execute().data or []
+            rows.extend(batch)
+            if len(batch) < 1000:
+                break
+            offset += 1000
+            if offset >= 50000:
+                return jsonify(error="Слишком много материалов для диагностики (лимит 50 000)"), 413
+        by_status = {key: 0 for key in LEARNING_STATUSES}
+        by_type = {key: 0 for key in LEARNING_TYPES}
+        invalid = []
+        published_learning = 0
+        for item in rows:
+            item_status = item.get("status") or "draft"
+            kind = item.get("item_type") or "unknown"
+            by_status[item_status] = by_status.get(item_status, 0) + 1
+            by_type[kind] = by_type.get(kind, 0) + 1
+            if item_status == "published" and kind in {"word", "phrase"}:
+                published_learning += 1
+                content = item.get("content") if isinstance(item.get("content"), dict) else {}
+                missing = [field for field, value in (
+                    ("перевод", item.get("translation")),
+                    ("пример", item.get("example")),
+                    ("перевод примера", item.get("example_translation")),
+                    ("транскрипция", content.get("pronunciation_ru")),
+                    ("транскрипция примера", content.get("example_pronunciation_ru")),
+                ) if not str(value or "").strip()]
+                if missing:
+                    invalid.append({"id": item.get("id"), "title": item.get("title"), "missing": missing})
+        course = course_rows[0]
+        return jsonify(course=course, total=len(rows), by_status=by_status, by_type=by_type,
+                       published_learning=published_learning, invalid=invalid,
+                       bot_ready=course.get("status") == "published" and published_learning > 0 and not invalid)
+    except Exception:
+        app.logger.exception("Could not inspect course readiness")
+        return jsonify(error="Не удалось проверить готовность курса"), 503
+
 
 @app.delete("/api/courses/<int:course_id>/items/<int:item_id>")
 @auth
