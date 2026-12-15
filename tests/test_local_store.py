@@ -16,6 +16,14 @@ class LocalStoreTests(unittest.TestCase):
         local_store.DB_PATH = self.original
         self.temp.cleanup()
 
+    def test_relative_database_path_is_resolved_from_project_root(self):
+        expected = local_store.PROJECT_ROOT / "data" / "learning.db"
+        self.assertEqual(local_store._resolve_db_path("data/learning.db"), expected.resolve())
+
+    def test_absolute_database_path_is_preserved(self):
+        absolute = Path(self.temp.name) / "custom.db"
+        self.assertEqual(local_store._resolve_db_path(absolute), absolute.resolve())
+
     def test_insert_select_json_and_boolean_roundtrip(self):
         row = local_store.supabase.table("learning_items").insert({
             "item_type": "word", "title": "happen", "translation": "случаться",
