@@ -21,7 +21,18 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-DB_PATH = Path(os.getenv("LEARNING_DB_PATH", "data/learning.db"))
+PROJECT_ROOT = Path(__file__).resolve().parent
+
+
+def _resolve_db_path(raw_path: str | os.PathLike[str]) -> Path:
+    """Resolve relative database paths from the project directory, never process CWD."""
+    path = Path(raw_path).expanduser()
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+    return path.resolve()
+
+
+DB_PATH = _resolve_db_path(os.getenv("LEARNING_DB_PATH", "data/learning.db"))
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
 JSON_COLUMNS = {"content", "tags", "queue", "state", "metadata", "details", "preferences", "history"}
@@ -194,6 +205,33 @@ def init_db(*, force: bool = False):
                 )
         _db_initialized = True
         _db_initialized_path = path
+
+def database_diagnostics() -> dict[str, Any]:
+    """Return safe startup diagnostics shared by the bot and admin service."""
+    init_db()
+    with _session() as con:
+        published_items = con.execute(
+            "SELECT COUNT(*) FROM learning_items WHERE status='published'"
+        ).fetchone()[0]
+        published_courses = con.execute(
+            "SELECT COUNT(*) FROM learning_courses WHERE status='published'"
+        ).fetchone()[0]
+        items_by_type = {
+            row["item_type"]: row["n"]
+            for row in con.execute(
+                "SELECT item_type, COUNT(*) AS n FROM learning_items "
+                "WHERE status='published' GROUP BY item_type ORDER BY item_type"
+            ).fetchall()
+        }
+    return {
+        "path": str(DB_PATH),
+        "exists": DB_PATH.is_file(),
+        "size_bytes": DB_PATH.stat().st_size if DB_PATH.is_file() else 0,
+        "published_items": published_items,
+        "published_courses": published_courses,
+        "published_items_by_type": items_by_type,
+    }
+
 
 def _decode(row):
     if row is None:
